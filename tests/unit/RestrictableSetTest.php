@@ -31,9 +31,10 @@ final class RestrictableSetTest extends UnitTestCase {
         $this->assertSame(['woocommerce'], $entry['mentions']);
 
         update_option('shypdr_enabled', 1);
-        $entry = $GLOBALS['OPT']['shypdr_mu_payload']['dep_map']['learnpress-woo-bridge'];
-        $this->assertEqualsCanonicalizing(['learnpress', 'woocommerce'], $entry['depends_on'], 'Older loaders read this member');
-        $this->assertSame(['learnpress'], $entry['requires']);
+        shypdr_run_full_rebuild(true);
+        $with = $this->written()['with'];
+        $this->assertSame(['learnpress-woo-bridge'], $with['learnpress'], 'does not bring WooCommerce');
+        $this->assertSame(['learnpress', 'learnpress-woo-bridge'], $with['woocommerce']);
     }
 
     /* B-19 ------------------------------------------------------------------ */
@@ -93,10 +94,10 @@ final class RestrictableSetTest extends UnitTestCase {
         $GLOBALS['OPT']['shypdr_essential_plugins'] = ['some-other-plugin'];
         $this->tab(['shypdr_save_essential' => '1', 'shypdr_essential_nonce' => 'nonce', 'shypdr_essential' => ['woocommerce', '<script>', ['x']]]);
         $this->assertSame(['some-other-plugin', 'woocommerce'], $GLOBALS['OPT']['shypdr_essential_plugins']);
-        $this->assertSame(['learnpress'], $GLOBALS['OPT']['shypdr_mu_payload']['restrictable']);
+        $this->assertSame(['learnpress'], $this->written()['slugs']);
 
         $this->tab(['shypdr_save_essential' => '1', 'shypdr_essential_nonce' => 'nonce', 'shypdr_essential' => 'text']);
-        $this->assertEqualsCanonicalizing(['woocommerce', 'learnpress'], $GLOBALS['OPT']['shypdr_mu_payload']['restrictable']);
+        $this->assertEqualsCanonicalizing(['woocommerce', 'learnpress'], $this->written()['slugs']);
     }
 
     public function test_b19_rescan_does_not_overwrite_the_choice() {
@@ -136,9 +137,9 @@ final class RestrictableSetTest extends UnitTestCase {
             $map['seo-plugin'] = ['depends_on' => ['woocommerce'], 'plugins_depending' => []];
             return $map;
         });
+        $GLOBALS['OPT']['shypdr_enabled'] = 1;
         shypdr_run_full_rebuild(true);
-        $payload = $GLOBALS['OPT']['shypdr_mu_payload'];
-        $this->assertContains('seo-plugin', $payload['restrictable']);
-        $this->assertSame(['woocommerce'], $payload['dep_map']['seo-plugin']['depends_on']);
+        $this->assertContains('seo-plugin', $this->written()['slugs']);
+        $this->assertSame(['seo-plugin'], $this->written()['with']['woocommerce']);
     }
 }

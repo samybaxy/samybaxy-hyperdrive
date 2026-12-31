@@ -37,13 +37,6 @@ class SHYPDR_Requirements_Cache {
     const FRONT_KEY = 'front:';
 
     /**
-     * Combined autoloaded payload consumed by the MU-loader. Replaces five
-     * separate direct DB reads with one cached alloptions hit.
-     */
-    const MU_PAYLOAD_OPTION = 'shypdr_mu_payload';
-    const MU_PAYLOAD_VERSION = 2;
-
-    /**
      * Plugins required by site-wide Elementor Pro Theme Builder templates
      * (header, footer, and any template with an "include/general" condition).
      * Must always load — even on pages whose own content doesn't reference
@@ -65,7 +58,7 @@ class SHYPDR_Requirements_Cache {
      * Format of the stored data. Raise it when a release needs every site to
      * rebuild: data stored under another version counts as missing.
      */
-    const DATA_VERSION = '3';
+    const DATA_VERSION = '4';
     const DATA_VERSION_OPTION = 'shypdr_data_version';
 
     /**
@@ -134,7 +127,7 @@ class SHYPDR_Requirements_Cache {
      */
     public static function is_payload_stale() {
         return self::needs_full_rebuild()
-            || false === get_option(self::MU_PAYLOAD_OPTION, false)
+            || false === get_option(SHYPDR_Mu_Payload::OPTION, false)
             || false === get_option(self::SITEWIDE_PLUGINS_OPTION, false);
     }
 
@@ -469,6 +462,7 @@ class SHYPDR_Requirements_Cache {
 
             $signature = self::get_build_signature();
             $build = get_option(self::INDEX_BUILD_OPTION, false);
+            SHYPDR_Scan_Guard::start(is_array($build) && !empty($build['running']));
             $completes_rebuild = $completes_rebuild || (is_array($build) && !empty($build['completes_rebuild']));
             if ($restart || !is_array($build) || ($build['signature'] ?? '') !== $signature) {
                 $build = self::start_build($signature);
@@ -479,6 +473,9 @@ class SHYPDR_Requirements_Cache {
             self::schedule_continuation(self::LOCK_SECONDS + 60);
 
             $deadline = $seconds === null ? INF : microtime(true) + $seconds;
+            // Stays in the database if PHP is killed, see SHYPDR_Scan_Guard
+            $build['running'] = true;
+            update_option(self::INDEX_BUILD_OPTION, $build, false);
             do {
                 $done = self::build_batch($build, $deadline);
                 if ($done) {
@@ -487,15 +484,18 @@ class SHYPDR_Requirements_Cache {
                     wp_clear_scheduled_hook(self::CONTINUE_HOOK);
                     return 'done';
                 }
+                $build['running'] = microtime(true) < $deadline;
                 update_option(self::INDEX_BUILD_OPTION, $build, false);
                 if (!self::renew_lock()) {
+                    SHYPDR_Scan_Guard::flush(); // the other process keeps the notes now
                     return 'locked';
                 }
-            } while (microtime(true) < $deadline);
+            } while ($build['running']);
 
             self::schedule_continuation(10);
             return 'unfinished';
         } finally {
+            SHYPDR_Scan_Guard::stop();
             if (!$nested) {
                 self::release_lock();
             }
@@ -518,7 +518,7 @@ class SHYPDR_Requirements_Cache {
      * @return string
      */
     private static function get_build_signature() {
-        return md5(serialize([SHYPDR_VERSION, self::DATA_VERSION, SHYPDR_Content_Analyzer::get_active_plugin_paths(), self::get_indexed_post_types()]));
+        return md5(serialize([SHYPDR_VERSION, self::DATA_VERSION, SHYPDR_Active_Plugins::get_paths(), SHYPDR_Active_Plugins::get_network_hash(), self::get_indexed_post_types()]));
     }
 
     /**
@@ -529,9 +529,8 @@ class SHYPDR_Requirements_Cache {
         return [
             'signature' => $signature,
             'started'   => gmdate('Y-m-d H:i:s', time() - 1),
-            'slugs'     => array_map(function ($path) {
-                return explode('/', $path)[0];
-            }, SHYPDR_Content_Analyzer::get_active_plugin_paths()),
+            'slugs'     => SHYPDR_Active_Plugins::get_slugs(),
+            'network'   => SHYPDR_Active_Plugins::get_network_hash(),
             'cursor'    => 0,  // last post ID looked at
             'posts'     => 0,  // posts looked at
             'needing'   => 0,  // posts that need a plugin
@@ -577,7 +576,7 @@ class SHYPDR_Requirements_Cache {
         );
         $post_ids = array_map('intval', array_column($posts, 'ID'));
 
-        if ($post_ids && function_exists('_prime_post_caches')) {
+        if ($post_ids && function_exists('_prime_post_caches') && !SHYPDR_Scan_Guard::is_careful()) {
             _prime_post_caches($post_ids, false, true);
         }
 
@@ -622,6 +621,24 @@ class SHYPDR_Requirements_Cache {
      * @param int   $post_id Post ID
      */
     private static function add_to_build(array &$build, $post_id) {
+        global $wpdb;
+
+        if (SHYPDR_Scan_Guard::is_skipped($post_id)) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- get_post() would load the content
+            $rows = $wpdb->get_results($wpdb->prepare("SELECT post_name, post_modified_gmt, post_type FROM {$wpdb->posts} WHERE ID = %d", $post_id), ARRAY_A);
+            if ($rows) {
+                $build['needing']++;
+                $build['entries'][$post_id] = [$rows[0]['post_name'], SHYPDR_Scan_Guard::get_unknown_requirements(), $rows[0]['post_modified_gmt'], $rows[0]['post_type'], 1];
+            }
+            return;
+        }
+
+        $previous = SHYPDR_Scan_Guard::enter($post_id);
+        self::add_analyzed_post($build, $post_id);
+        SHYPDR_Scan_Guard::leave($post_id, $previous);
+    }
+
+    private static function add_analyzed_post(array &$build, $post_id) {
         $post = get_post($post_id);
         if (!$post) {
             return;
@@ -724,20 +741,28 @@ class SHYPDR_Requirements_Cache {
         // In this order: the site-wide set may get smaller because the new index
         // covers more, and new plugins become restrictable with the status.
         $stored = count($build['entries']);
-        update_option(self::LOOKUP_TABLE_OPTION, $table, false);
-        self::rebuild_sitewide_plugins(array_intersect_key($build['templates'], $build['dropped']));
-        update_option(self::INDEX_STATUS_OPTION, [
-            'posts'     => $build['posts'],
-            'needing'   => $build['needing'],
-            'stored'    => $stored,
-            'truncated' => $stored < $build['needing'],
-            'finished'  => time(),
-            'slugs'     => $build['slugs'],
-        ], false);
+        SHYPDR_Mu_Payload::hold();
+        try {
+            update_option(self::LOOKUP_TABLE_OPTION, $table, false);
+            self::rebuild_sitewide_plugins(array_intersect_key($build['templates'], $build['dropped']));
+            update_option(self::INDEX_STATUS_OPTION, [
+                'posts'     => $build['posts'],
+                'needing'   => $build['needing'],
+                'stored'    => $stored,
+                'truncated' => $stored < $build['needing'],
+                'finished'  => time(),
+                'slugs'     => $build['slugs'],
+                'network'   => $build['network'] ?? '',
+            ], false);
 
-        if (!empty($build['completes_rebuild'])) {
-            self::mark_rebuild_completed();
-            delete_option('shypdr_needs_setup');
+            if (!empty($build['completes_rebuild'])) {
+                self::mark_rebuild_completed();
+                delete_option('shypdr_needs_setup');
+            }
+            // After the lines above: they decide how the rules are to be read
+            SHYPDR_Mu_Payload::write();
+        } finally {
+            SHYPDR_Mu_Payload::release();
         }
     }
 
@@ -895,7 +920,12 @@ class SHYPDR_Requirements_Cache {
         $table = self::get_lookup_table();
         $size = strlen(serialize($table));
 
+        $pages = array_filter($table, function ($plugins, $key) {
+            return $plugins && strpos((string) $key, 'id:') === 0;
+        }, ARRAY_FILTER_USE_BOTH);
+
         return [
+            'pages' => count($pages), // every page has up to three entries
             'total_entries' => count($table),
             'size_bytes' => $size,
             'size_kb' => round($size / 1024, 2),
@@ -907,186 +937,6 @@ class SHYPDR_Requirements_Cache {
      */
     const RESTRICTABLE_OPTION = 'shypdr_restrictable_plugins';
     const RESTRICTION_RULES_OPTION = 'shypdr_restriction_rules';
-
-    /**
-     * Build and persist the combined MU-loader payload as a single
-     * autoloaded option. The MU-loader reads ONLY this option, which means
-     * it costs zero additional DB queries (it rides on the alloptions
-     * cache that WordPress loads anyway).
-     *
-     * Call this from any path that mutates the individual source options
-     * (rebuild_lookup_table, rebuild_restrictable_data, rebuild_dependency_map,
-     * update_post_requirements, and the shypdr_enabled toggle).
-     *
-     * @return bool Success
-     */
-    public static function write_mu_payload() {
-        $payload = [
-            'v'            => self::MU_PAYLOAD_VERSION,
-            'enabled'      => (bool) get_option('shypdr_enabled', false),
-            // Plain permalinks: the loader cannot judge ?p=12 and skips filtering.
-            'plain'        => '' === get_option('permalink_structure', null),
-            'restrictable' => self::get_payload_restrictable(),
-            'rules'        => get_option(self::RESTRICTION_RULES_OPTION, []),
-            'lookup'       => get_option(self::LOOKUP_TABLE_OPTION, []),
-            // Folder WordPress is in (/blog/). The option rather than home_url(): that
-            // one is filtered, by translation plugins for example.
-            'home'         => trim((string) wp_parse_url((string) get_option('home', ''), PHP_URL_PATH), '/'),
-            'dep_map'      => [],
-            'sitewide'     => get_option(self::SITEWIDE_PLUGINS_OPTION, []),
-        ];
-
-        $payload['dep_map'] = self::get_payload_dependency_map($payload['restrictable']);
-
-        // Sanity coercion — every key must be the expected type so the
-        // MU-loader can trust the payload without re-validating.
-        foreach (['restrictable', 'rules', 'lookup', 'dep_map', 'sitewide'] as $k) {
-            if (!is_array($payload[$k])) {
-                $payload[$k] = [];
-            }
-        }
-
-        // Final autoload safety cap on the lookup blob.
-        $payload['lookup'] = self::apply_cap($payload['lookup']);
-
-        // Loaders up to 6.1.11 do not load what a listed plugin requires, so it is
-        // listed as well: WooCommerce next to a WooCommerce add-on.
-        $required = self::get_restrictable_requirements($payload['dep_map']);
-        $payload['sitewide'] = self::add_requirements($payload['sitewide'], $required);
-        foreach ($payload['lookup'] as $key => $plugins) {
-            $payload['lookup'][$key] = self::add_requirements($plugins, $required);
-        }
-
-        return update_option(self::MU_PAYLOAD_OPTION, $payload, true);
-    }
-
-    /**
-     * Restrictable plugins the index has been built with. Without an index the
-     * MU-loader would leave plugins out of pages nobody has looked at yet. That
-     * is the case after installation, and for a plugin activated since.
-     *
-     * @return array
-     */
-    private static function get_payload_restrictable() {
-        $restrictable = (array) get_option(self::RESTRICTABLE_OPTION, []);
-        $status = self::get_index_status();
-        if (isset($status['slugs'])) {
-            return array_values(array_intersect($restrictable, (array) $status['slugs']));
-        }
-        // Versions up to 6.1.11 recorded only the time of a rebuild
-        return get_option(self::LAST_REBUILD_OPTION, false) ? $restrictable : [];
-    }
-
-    /**
-     * Restrictable plugins that each restrictable plugin requires.
-     *
-     * @param array $dep_map Result of get_payload_dependency_map()
-     * @return array Slug => slugs
-     */
-    private static function get_restrictable_requirements(array $dep_map) {
-        $restrictable = (array) get_option(self::RESTRICTABLE_OPTION, []);
-        $required = [];
-        foreach ($restrictable as $slug) {
-            $found = [];
-            $queue = [$slug];
-            while ($queue) {
-                $entry = $dep_map[array_pop($queue)] ?? [];
-                foreach (array_intersect((array) ($entry['requires'] ?? $entry['depends_on'] ?? []), $restrictable) as $parent) {
-                    if ($parent !== $slug && !isset($found[$parent])) {
-                        $found[$parent] = true;
-                        $queue[] = $parent;
-                    }
-                }
-            }
-            if ($found) {
-                $required[$slug] = array_keys($found);
-            }
-        }
-        return $required;
-    }
-
-    /**
-     * @param mixed $plugins List of slugs
-     * @param array $required Result of get_restrictable_requirements()
-     * @return mixed The list with the requirements added
-     */
-    private static function add_requirements($plugins, array $required) {
-        if (is_array($plugins)) {
-            foreach ($plugins as $slug) {
-                if (is_string($slug) && isset($required[$slug])) {
-                    $plugins = array_values(array_unique(array_merge($plugins, $required[$slug])));
-                }
-            }
-        }
-        return $plugins;
-    }
-
-    /**
-     * Dependency map in the form the MU-loader reads. Loaders up to 6.1.11 know
-     * only 'depends_on' and use it to find what loads along with a needed plugin,
-     * so mentions are merged into it; 'requires' holds the real dependencies.
-     *
-     * @param array $restrictable Restrictable plugins in the payload
-     * @return array
-     */
-    private static function get_payload_dependency_map(array $restrictable) {
-        $map = get_option('shypdr_dependency_map', false);
-        if (!is_array($map)) {
-            return [];
-        }
-
-        // The restrictable set is built from the filtered map, so the loader needs
-        // the same one.
-        $map = apply_filters('shypdr_dependency_map', $map);
-        if (!is_array($map)) {
-            return [];
-        }
-
-        foreach ($map as $slug => $data) {
-            if (empty($data['mentions'])) {
-                continue;
-            }
-            $requires = (array) ($data['depends_on'] ?? []);
-            $map[$slug]['requires'] = $requires;
-            $map[$slug]['depends_on'] = array_values(array_unique(array_merge($requires, (array) $data['mentions'])));
-            unset($map[$slug]['mentions']);
-        }
-
-        // An add-on of several plugins comes along with the ones that make it
-        // restrictable. JetWooBuilder is an add-on of WooCommerce and of JetEngine,
-        // which always loads: a page with a JetEngine widget has no use for it, and it
-        // would bring WooCommerce along. An add-on without a restrictable parent
-        // still comes with any of its parents.
-        $restrictable = array_flip($restrictable);
-        foreach (array_intersect_key($map, $restrictable) as $slug => $data) {
-            $loads_with = array_filter((array) ($data['depends_on'] ?? []), 'is_string');
-            $requires = array_filter((array) ($data['requires'] ?? $loads_with), 'is_string');
-            if (array_intersect_key(array_flip($requires), $restrictable)) {
-                $map[$slug]['requires'] = array_values($requires);
-                $map[$slug]['depends_on'] = array_keys(array_intersect_key(array_flip($loads_with), $restrictable));
-            }
-        }
-
-        // Loaders up to 6.1.11 do not load what an add-on requires. Where a needed
-        // plugin brings an add-on along, list what else that add-on requires as if
-        // it were an add-on too. For newer loaders this changes nothing.
-        $merged = $map;
-        foreach (array_intersect_key($map, $restrictable) as $slug => $data) {
-            $loads_with = (array) ($data['depends_on'] ?? []);
-            foreach ((array) ($data['requires'] ?? $loads_with) as $required) {
-                $others = array_diff($loads_with, [$required]);
-                if (empty($others) || !isset($restrictable[$required])) {
-                    continue;
-                }
-                $entry = $merged[$required] ?? ['depends_on' => []];
-                $entry['requires'] = $entry['requires'] ?? $entry['depends_on'];
-                $entry['depends_on'] = array_values(array_unique(array_merge($entry['depends_on'], $others)));
-                $merged[$required] = $entry;
-            }
-        }
-
-        return $merged;
-    }
 
     /**
      * Rebuild the site-wide plugins set.
@@ -1113,6 +963,8 @@ class SHYPDR_Requirements_Cache {
         }
 
         $sources = SHYPDR_Content_Analyzer::get_sitewide_sources();
+        // Before the list, which no longer names the plugins of these links
+        SHYPDR_Menu_Links::save(SHYPDR_Content_Analyzer::get_menu_links());
         foreach ($uncovered as $slug) {
             $sources[$slug][] = ['type' => 'uncovered', 'name' => '', 'in' => null];
         }

@@ -37,6 +37,7 @@ if (!defined('ABSPATH')) {
 if (!defined('SHYPDR_MU_LOADER_ACTIVE')) {
     define('SHYPDR_MU_LOADER_ACTIVE', true);
     define('SHYPDR_MU_LOADER_VERSION', '6.1.11');
+    define('SHYPDR_MU_LOADER_PAYLOAD', 3); // newest payload format this loader reads
 }
 
 // Kill switch for wp-config.php: define('SHYPDR_DISABLE', true);
@@ -44,10 +45,9 @@ if (defined('SHYPDR_DISABLE') && SHYPDR_DISABLE) {
     return;
 }
 
-// Multisite is not supported yet. Core reads the network's plugin list first and
-// the site's own list second; the filter below keeps one result for both, so the
-// site would get the network's list instead of its own.
-if (function_exists('is_multisite') && is_multisite()) {
+// On a multisite network filtering has to be switched on in wp-config.php:
+// define('SHYPDR_MULTISITE', true);
+if (function_exists('is_multisite') && is_multisite() && !(defined('SHYPDR_MULTISITE') && SHYPDR_MULTISITE)) {
     return;
 }
 
@@ -74,25 +74,21 @@ if (defined('WP_CLI') && WP_CLI) {
 
 // Fast URI checks for admin paths, REST API, and AJAX (string operations only, no regex)
 // CRITICAL: REST API and AJAX must bypass filtering for checkout payment gateways
-// phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Read-only early detection, no actions performed
-$shypdr_request_uri = isset($_SERVER['REQUEST_URI']) ? esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'])) : '';
-if (strpos($shypdr_request_uri, '/wp-admin') !== false ||
-    strpos($shypdr_request_uri, '/wp-login') !== false ||
-    strpos($shypdr_request_uri, '/wp-json/') !== false ||
-    strpos($shypdr_request_uri, 'rest_route=') !== false ||
-    strpos($shypdr_request_uri, 'admin-ajax.php') !== false ||
-    strpos($shypdr_request_uri, 'wc-ajax=') !== false ||
-    strpos($shypdr_request_uri, 'wc-api=') !== false ||
-    strpos($shypdr_request_uri, '/wc-api/') !== false ||
-    strpos($shypdr_request_uri, 'wp-activate.php') !== false ||
-    strpos($shypdr_request_uri, 'wp-signup.php') !== false ||
-    strpos($shypdr_request_uri, 'xmlrpc.php') !== false) {
+// phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Only compared with fixed strings and array keys, never printed or stored. esc_url_raw() would run a filter and several regexes on every page view.
+$shypdr_request_uri = isset($_SERVER['REQUEST_URI']) ? (string) $_SERVER['REQUEST_URI'] : '';
+$shypdr_path = explode('?', $shypdr_request_uri, 2)[0];
+foreach (['/wp-admin', '/wp-login', '/wp-json/', 'admin-ajax.php', '/wc-api/', '/wc-auth/', 'wp-activate.php', 'wp-signup.php', 'xmlrpc.php'] as $shypdr_needle) {
+    if (strpos($shypdr_path, $shypdr_needle) !== false) {
+        return;
+    }
+}
+if (str_ends_with($shypdr_path, '/wp-json')) {
     return;
 }
 
 // Sitemaps and feeds list content of every post type, so every plugin that
 // registers one has to be loaded while they are built.
-$shypdr_path = strtolower(explode('?', $shypdr_request_uri, 2)[0]);
+$shypdr_path = strtolower($shypdr_path);
 if (strpos($shypdr_path, '/wp-sitemap') !== false) {
     return;
 }
@@ -106,10 +102,11 @@ if (in_array('feed', $shypdr_segments, true) ||
     return;
 }
 
-// Query keys that bypass filtering on any path: sitemaps and feeds, posts
-// requested by number (the path says nothing about them), and page-builder
-// editors and previews, which need the full plugin set.
+// Query keys that bypass filtering on any path: the REST API and WooCommerce's own
+// endpoints, sitemaps and feeds, posts requested by number (the path says nothing
+// about them), and page-builder editors and previews, which need the full plugin set.
 $shypdr_bypass_keys = [
+    'rest_route', 'wc-ajax', 'wc-api',
     'sitemap', 'sitemap-stylesheet', 'feed',
     'p', 'page_id', 'attachment_id',
     'preview', 'wp_customize', 'customize_changeset_uuid', 'customize_theme',
@@ -226,6 +223,11 @@ if (!$shypdr_main_is_active) {
 // 6.1.x have been collapsed into this single get_option() call.
 $shypdr_payload = get_option('shypdr_mu_payload', null);
 
+// Written by a newer version of the plugin
+if (is_array($shypdr_payload) && ($shypdr_payload['v'] ?? 0) > SHYPDR_MU_LOADER_PAYLOAD) {
+    return;
+}
+
 if (!is_array($shypdr_payload) || empty($shypdr_payload['enabled'])) {
     // Legacy fallback for installs upgrading from 6.1.x before the
     // first admin page view has rebuilt the payload. After the main
@@ -251,6 +253,16 @@ if ($shypdr_payload['plain'] ?? ('' === get_option('permalink_structure', null))
     return;
 }
 
+// The network can activate a plugin without any site noticing. Until this site has
+// been rebuilt, its data says nothing about that plugin.
+if (function_exists('is_multisite') && is_multisite()) {
+    $shypdr_network_state = (array) get_site_option('active_sitewide_plugins', []);
+    ksort($shypdr_network_state);
+    if (($shypdr_payload['network'] ?? '') !== md5(serialize($shypdr_network_state))) {
+        return;
+    }
+}
+
 /**
  * Blacklist-Based Plugin Filter
  *
@@ -266,17 +278,25 @@ if ($shypdr_payload['plain'] ?? ('' === get_option('permalink_structure', null))
  */
 class SHYPDR_Early_Filter {
 
-    private static $filtered = false;
-    private static $original_count = 0;
-    private static $filtered_count = 0;
-    private static $loaded_plugins = [];
+    // 'site' (active_plugins) and 'network' (active_sitewide_plugins) => paths of
+    // the active plugins, hidden ones included. Null until the first list is read.
+    private static $lists = null;
+    private static $network_times = []; // the network's list as it is stored: path => time
+    private static $hidden = []; // slugs left out of this request, as keys
+    private static $last = []; // list => [value before, value after filtering]
     private static $filtering_active = false;
-    private static $restricted_plugins = [];
     private static $needed_plugins = [];
-    private static $original_plugins = [];
+
+    // The lists above belong to this site and network. Code that switches to another
+    // one has to see that one's lists as they are.
+    private static $site_id = null;
+    private static $network_id = null;
 
     // DB-driven caches (populated once per request)
     private static $restrictable_set = null;
+    private static $sets = null; // plugin lists the lookup table refers to; null up to payload version 2
+    private static $loaded_with = []; // slug => everything restrictable that comes along
+    private static $match_part_of_segment = true;
     private static $restriction_rules = null;
     private static $lookup_table = null;
     private static $dependency_map = null;
@@ -307,10 +327,28 @@ class SHYPDR_Early_Filter {
      */
     public static function init() {
         add_filter('option_active_plugins', [__CLASS__, 'filter_plugins'], 1, 1);
-        add_filter('site_option_active_sitewide_plugins', [__CLASS__, 'filter_sitewide_plugins'], 1, 1);
         add_filter('pre_update_option_active_plugins', [__CLASS__, 'protect_saved_plugins'], 1, 1);
         add_action('update_option_active_plugins', [__CLASS__, 'sync_saved_plugins'], 1, 2);
         add_action('plugins_loaded', [__CLASS__, 'store_filter_data'], 1);
+
+        if (function_exists('is_multisite') && is_multisite()) {
+            self::$site_id = get_current_blog_id();
+            self::$network_id = get_current_network_id();
+            add_filter('site_option_active_sitewide_plugins', [__CLASS__, 'filter_sitewide_plugins'], 1, 3);
+            add_filter('pre_update_site_option_active_sitewide_plugins', [__CLASS__, 'protect_saved_sitewide_plugins'], 1, 4);
+            add_action('update_site_option_active_sitewide_plugins', [__CLASS__, 'sync_saved_sitewide_plugins'], 1, 4);
+        }
+    }
+
+    /**
+     * Whether active_plugins currently means the list this request started with
+     */
+    private static function is_own_site() {
+        return self::$site_id === null || get_current_blog_id() === self::$site_id;
+    }
+
+    private static function is_own_network($network_id) {
+        return $network_id === null || (int) $network_id === (int) self::$network_id;
     }
 
     /**
@@ -321,18 +359,13 @@ class SHYPDR_Early_Filter {
      * deactivated for good.
      */
     public static function protect_saved_plugins($new) {
-        if (!self::$filtered || !is_array($new)) {
-            return $new;
-        }
-
-        $hidden = array_diff(self::$original_plugins, self::$loaded_plugins);
-        if (empty($hidden)) {
+        if (!self::$hidden || !is_array($new) || !self::is_own_site()) {
             return $new;
         }
 
         $out = [];
-        foreach (self::$original_plugins as $plugin_path) {
-            if (in_array($plugin_path, $new, true) || in_array($plugin_path, $hidden, true)) {
+        foreach (self::$lists['site'] as $plugin_path) {
+            if (in_array($plugin_path, $new, true) || self::is_hidden($plugin_path)) {
                 $out[] = $plugin_path;
             }
         }
@@ -347,18 +380,36 @@ class SHYPDR_Early_Filter {
     }
 
     /**
-     * Follow a saved change for the rest of the request. filter_plugins() answers
-     * from memory, so a second deactivation in the same request would otherwise
-     * start from the old list and bring the first plugin back.
+     * Follow a saved change for the rest of the request. A second deactivation in
+     * the same request would otherwise bring the first plugin back.
      */
     public static function sync_saved_plugins($old, $new) {
-        if (!self::$filtered || !is_array($new)) {
-            return;
+        if (self::$lists !== null && is_array($new) && self::is_own_site()) {
+            self::$lists['site'] = array_values($new);
+        }
+    }
+
+    /**
+     * The same two for the network's list, which is path => time of activation.
+     */
+    public static function protect_saved_sitewide_plugins($new, $old = null, $option = '', $network_id = null) {
+        if (!self::$hidden || !is_array($new) || !self::is_own_network($network_id)) {
+            return $new;
         }
 
-        $hidden = array_diff(self::$original_plugins, self::$loaded_plugins);
-        self::$original_plugins = array_values($new);
-        self::$loaded_plugins = array_values(array_diff($new, $hidden));
+        foreach (self::$network_times as $plugin_path => $time) {
+            if (!isset($new[$plugin_path]) && self::is_hidden($plugin_path)) {
+                $new[$plugin_path] = $time;
+            }
+        }
+        return $new;
+    }
+
+    public static function sync_saved_sitewide_plugins($option, $new, $old = null, $network_id = null) {
+        if (self::$lists !== null && is_array($new) && self::is_own_network($network_id)) {
+            self::$lists['network'] = array_keys($new);
+            self::$network_times = $new;
+        }
     }
 
     /**
@@ -369,90 +420,114 @@ class SHYPDR_Early_Filter {
      */
     public static function filter_plugins($plugins) {
         // Recursion guard
-        if (self::$filtering_active) {
+        if (self::$filtering_active || !is_array($plugins) || !self::is_own_site()) {
             return $plugins;
         }
 
-        // Only filter once per request
-        if (self::$filtered) {
-            return self::$loaded_plugins;
+        self::decide('site', $plugins);
+        if (!self::$hidden) {
+            return $plugins;
         }
+        if (!isset(self::$last['site']) || self::$last['site'][0] !== $plugins) {
+            self::$last['site'] = [$plugins, array_values(array_filter($plugins, function ($plugin_path) {
+                return !self::is_hidden($plugin_path);
+            }))];
+        }
+        return self::$last['site'][1];
+    }
 
-        if (!is_array($plugins)) {
+    /**
+     * Filter the network's list. Core reads it before the site's own list.
+     */
+    public static function filter_sitewide_plugins($plugins, $option = '', $network_id = null) {
+        if (self::$filtering_active || !is_array($plugins) || !self::is_own_network($network_id)) {
             return $plugins;
         }
 
-        self::$filtering_active = true;
-        self::$original_count = count($plugins);
-        self::$original_plugins = $plugins;
+        self::decide('network', $plugins);
+        if (!self::$hidden) {
+            return $plugins;
+        }
+        if (!isset(self::$last['network']) || self::$last['network'][0] !== $plugins) {
+            self::$last['network'] = [$plugins, array_filter($plugins, function ($plugin_path) {
+                return !self::is_hidden($plugin_path);
+            }, ARRAY_FILTER_USE_KEY)];
+        }
+        return self::$last['network'][1];
+    }
 
+    private static function is_hidden($plugin_path) {
+        return is_string($plugin_path) && isset(self::$hidden[self::get_plugin_slug($plugin_path)]);
+    }
+
+    /**
+     * Decide once per request which plugins are left out, for both lists together:
+     * a plugin of the site can need one of the network.
+     *
+     * @param string $kind List that is being read, 'site' or 'network'
+     * @param array  $plugins Its value
+     */
+    private static function decide($kind, array $plugins) {
+        if (self::$lists !== null) {
+            return;
+        }
+
+        self::$filtering_active = true; // the options read below come unfiltered
         try {
-            // Step 1: Get restrictable set from DB
-            $restrictable = self::get_restrictable_set();
+            $site = $kind === 'site' ? $plugins : (array) get_option('active_plugins', []);
+            $network = [];
+            if (self::$network_id !== null) {
+                $network = $kind === 'network' ? $plugins : (array) get_site_option('active_sitewide_plugins', []);
+            }
+            self::$lists = ['site' => $site, 'network' => array_keys($network)];
+            self::$network_times = $network;
+            $all = self::get_original_plugins();
 
             // SAFE DEFAULT: No restrictable set = no filtering
-            if (empty($restrictable)) {
-                self::$loaded_plugins = $plugins;
-                self::$filtered_count = 0;
-                self::$filtered = true;
-                self::$filtering_active = false;
-                return $plugins;
+            $restrictable = array_flip(array_filter(self::get_restrictable_set(), 'is_string'));
+            if (!$restrictable) {
+                return;
             }
 
-            // Step 2: Determine which restrictable plugins ARE needed on this page
+            // Expand the needed set with dependencies: if woocommerce is needed, all
+            // its children are also needed
             $needed = self::detect_needed_plugins();
-
-            // Step 3: Expand needed set with dependencies
-            // If woocommerce is needed, all its children are also needed
-            $restrictable_flip = array_flip($restrictable);
-            $needed = self::expand_with_dependencies($needed, $plugins, $restrictable_flip);
-
+            if (self::$sets === null) {
+                $needed = self::expand_with_dependencies($needed, $all, $restrictable);
+            } else {
+                foreach ($needed as $slug) {
+                    $needed = array_merge($needed, self::$loaded_with[$slug] ?? []);
+                }
+                $needed = array_values(array_unique($needed));
+            }
             self::$needed_plugins = $needed;
 
-            // Step 4: Build restriction set = restrictable - needed
-            $needed_flip = array_flip($needed);
-            $restrict_set = array_diff_key($restrictable_flip, $needed_flip);
-
-            // Step 5: Filter — remove only restricted plugins, keep everything else
-            $filtered_plugins = [];
-            $restricted_list = [];
-            foreach ($plugins as $plugin_path) {
+            $restricted = array_diff_key($restrictable, array_flip($needed));
+            $hidden = [];
+            $left = 0;
+            foreach ($all as $plugin_path) {
                 $slug = self::get_plugin_slug($plugin_path);
-                if (isset($restrict_set[$slug])) {
-                    $restricted_list[] = $slug;
+                if (isset($restricted[$slug])) {
+                    $hidden[$slug] = true;
                 } else {
-                    $filtered_plugins[] = $plugin_path;
+                    $left++;
                 }
             }
 
-            self::$restricted_plugins = $restricted_list;
-
-            // Safety: Never return fewer than 3 plugins
-            if (count($filtered_plugins) < 3) {
-                self::$loaded_plugins = $plugins;
-                self::$filtered_count = 0;
-            } else {
-                self::$loaded_plugins = $filtered_plugins;
-                self::$filtered_count = self::$original_count - count($filtered_plugins);
-            }
-
-            self::$filtered = true;
-            self::$filtering_active = false;
-
-            // WordPress's object cache stores the RAW (pre-filter) option
-            // value, so the filtered active_plugins list never enters the
-            // alloptions cache — no defensive wp_cache_delete needed. The
-            // delete used in 6.1.x was actively harmful: it invalidated
-            // the alloptions cache key on every cache-miss frontend request,
-            // forcing the next get_option() to rehit the DB on hosts with
-            // a persistent object cache (Redis on WP Engine, etc.).
-
-            return self::$loaded_plugins;
-
+            // Safety: Never leave fewer than 3 plugins
+            self::$hidden = $left < 3 ? [] : $hidden;
         } catch (\Throwable $e) {
+            self::$hidden = [];
+        } finally {
             self::$filtering_active = false;
-            return $plugins;
         }
+    }
+
+    /**
+     * @return array Paths of all active plugins, the network's first
+     */
+    private static function get_original_plugins() {
+        return array_values(array_unique(array_filter(array_merge(self::$lists['network'] ?? [], self::$lists['site'] ?? []), 'is_string')));
     }
 
     /**
@@ -472,19 +547,10 @@ class SHYPDR_Early_Filter {
         // whose own content doesn't reference WooCommerce.
         $needed = self::$sitewide_plugins ?? [];
 
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Read-only URL parsing for plugin detection
-        $request_uri = isset($_SERVER['REQUEST_URI']) ? esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'])) : '';
-
-        // Normalize and extract slug
-        $uri = strtok($request_uri, '?');
-        $uri = rtrim($uri, '/');
-        $parts = explode('/', $uri);
-        $slug = end($parts);
-        $parent_slug = count($parts) > 1 ? $parts[count($parts) - 2] : '';
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Only compared with array keys and keywords, never printed or stored
+        $uri = rtrim(explode('?', (string) ($_SERVER['REQUEST_URI'] ?? ''), 2)[0], '/');
 
         // --- Source 1: Content-analyzed lookup table ---
-        $lookup = self::get_lookup_table();
-
         $segments = self::get_path_segments($uri);
 
         // The same path as seen from the home page, which can be in a folder
@@ -500,43 +566,42 @@ class SHYPDR_Early_Filter {
         // that cannot collide with a slug; the other names serve payloads written by
         // 6.1.10 and older.
         if (empty($segments) || empty($home_segments) || ($home_segments[0] === 'page' && ctype_digit($home_segments[1] ?? ''))) {
-            foreach (['front:', 'home', 'front-page', 'homepage', 'frontpage'] as $fp_slug) {
-                if (isset($lookup[$fp_slug])) {
-                    $needed = array_merge($needed, $lookup[$fp_slug]);
+            $keys = self::$sets !== null ? ['front:'] : ['front:', 'home', 'front-page', 'homepage', 'frontpage'];
+        } else {
+            $keys = [];
+        }
+
+        // Every segment, because something can follow the page's own slug
+        // (/my-account/orders/, /landing/2/, /page/amp/). A false match only loads
+        // more. 'id:' is for permalinks made of the post number.
+        foreach ($segments as $segment) {
+            $keys[] = $segment;
+            $keys[] = 'id:' . $segment;
+        }
+
+        // Payloads up to version 2 have separate entries for the paths of child pages,
+        // and names as they were stored
+        if (self::$sets === null) {
+            $keys[] = (string) substr((string) strrchr('/' . $uri, '/'), 1);
+            $keys[] = 'path:' . trim($uri, '/');
+            foreach ($home_segments === $segments ? [$segments] : [$segments, $home_segments] as $list) {
+                $path = '';
+                foreach ($list as $segment) {
+                    $path = $path === '' ? $segment : $path . '/' . $segment;
+                    $keys[] = 'path:' . $path;
                 }
             }
         }
 
-        // Slug match
-        if (!empty($slug) && isset($lookup[$slug])) {
-            $needed = array_merge($needed, $lookup[$slug]);
-        }
-
-        // Path match for hierarchical pages
-        $path_key = 'path:' . trim($uri, '/');
-        if (isset($lookup[$path_key])) {
-            $needed = array_merge($needed, $lookup[$path_key]);
-        }
-
-        // Every segment and every leading path, because something can follow the
-        // page's own slug (/my-account/orders/, /landing/2/, /page/amp/). A false
-        // match only loads more. 'id:' is for permalinks made of the post number.
-        foreach ($home_segments === $segments ? [$segments] : [$segments, $home_segments] as $list) {
-            $path = '';
-            foreach ($list as $segment) {
-                $path = $path === '' ? $segment : $path . '/' . $segment;
-                foreach ([$segment, 'path:' . $path, 'id:' . $segment] as $key) {
-                    if (isset($lookup[$key])) {
-                        $needed = array_merge($needed, $lookup[$key]);
-                    }
-                }
+        foreach ($keys as $key) {
+            if (isset(self::$lookup_table[$key])) {
+                $entry = self::$lookup_table[$key];
+                $needed = array_merge($needed, self::$sets === null ? $entry : self::$sets[$entry] ?? null);
             }
         }
 
         // --- Source 2: Restriction rules (query keys, cookies, keywords) ---
         $rules = self::get_restriction_rules();
-        $lower_uri = strtolower($uri); // WordPress stores %d0, browsers send %D0
-
         foreach (self::$default_signals as $ecosystem_slug => $signals) {
             if (self::request_has_signal($signals)) {
                 $needed[] = $ecosystem_slug;
@@ -556,8 +621,10 @@ class SHYPDR_Early_Filter {
 
             // Check keywords against URI
             if (!empty($rule['keywords'])) {
-                if (self::uri_matches_keywords($uri, $slug, $parent_slug, $rule['keywords']) ||
-                    ($lower_uri !== $uri && self::uri_matches_keywords($lower_uri, strtolower($slug), strtolower($parent_slug), $rule['keywords']))) {
+                $matches = self::$match_part_of_segment
+                    ? self::uri_matches_keywords($uri, $rule['keywords']) || self::uri_matches_keywords(strtolower($uri), $rule['keywords'])
+                    : self::path_has_keyword('/' . implode('/', $home_segments) . '/', $rule['keywords']);
+                if ($matches) {
                     $needed[] = $ecosystem_slug;
                 }
             }
@@ -766,27 +833,35 @@ class SHYPDR_Early_Filter {
     }
 
     /**
-     * Check if URI matches any keyword (handles nested paths)
+     * Check whether one of the keywords is a segment, or several in a row, of the path.
      *
-     * @param string $uri Full URI path
-     * @param string $slug Last segment of URI
-     * @param string $parent_slug Second-to-last segment
-     * @param array  $keywords Keywords to check
+     * @param string $path Lower-case path with a slash at both ends
+     * @param array  $keywords Lower-case keywords without slashes at the ends
      * @return bool
      */
-    private static function uri_matches_keywords($uri, $slug, $parent_slug, $keywords) {
-        if (in_array($slug, $keywords, true) || in_array($parent_slug, $keywords, true)) {
-            return true;
-        }
-
+    private static function path_has_keyword($path, array $keywords) {
         foreach ($keywords as $keyword) {
-            if (strpos($uri, '/' . $keyword) !== false ||
-                strpos($uri, $keyword . '/') !== false ||
-                $uri === $keyword) {
+            if (strpos($path, '/' . $keyword . '/') !== false) {
                 return true;
             }
         }
+        return false;
+    }
 
+    /**
+     * The same for payloads that were not made for whole segments: 'product' also
+     * has to find /product-category/ there.
+     *
+     * @param string $uri URI path without a slash at the end
+     * @param array  $keywords Keywords
+     * @return bool
+     */
+    private static function uri_matches_keywords($uri, $keywords) {
+        foreach ($keywords as $keyword) {
+            if (strpos($uri, '/' . $keyword) !== false || strpos($uri, $keyword . '/') !== false) {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -808,19 +883,29 @@ class SHYPDR_Early_Filter {
      * single get_option() read.
      */
     public static function set_payload(array $payload) {
-        self::$restrictable_set = isset($payload['restrictable']) && is_array($payload['restrictable'])
-            ? $payload['restrictable'] : [];
-        self::$restriction_rules = isset($payload['rules']) && is_array($payload['rules'])
-            ? $payload['rules'] : [];
-        self::$lookup_table = isset($payload['lookup']) && is_array($payload['lookup'])
-            ? $payload['lookup'] : [];
-        self::$dependency_map = isset($payload['dep_map']) && is_array($payload['dep_map'])
-            ? $payload['dep_map'] : [];
-        self::$sitewide_plugins = isset($payload['sitewide']) && is_array($payload['sitewide'])
-            ? $payload['sitewide'] : [];
+        $get = function ($key) use ($payload) {
+            return isset($payload[$key]) && is_array($payload[$key]) ? $payload[$key] : [];
+        };
+
+        self::$restriction_rules = $get('rules');
         // Payloads written by 6.1.11 and older have no 'home' key
-        self::$home_path = isset($payload['home']) && is_string($payload['home'])
-            ? trim($payload['home'], '/') : '';
+        self::$home_path = isset($payload['home']) && is_string($payload['home']) ? trim($payload['home'], '/') : '';
+
+        // Version 3 uses other names, so that older loaders find nothing to restrict
+        if (($payload['v'] ?? 0) >= 3) {
+            self::$restrictable_set = $get('slugs');
+            self::$lookup_table = $get('pages');
+            self::$sets = $get('sets');
+            self::$loaded_with = $get('with');
+            self::$sitewide_plugins = $get('always');
+            self::$match_part_of_segment = !empty($payload['loose']);
+            return;
+        }
+
+        self::$restrictable_set = $get('restrictable');
+        self::$lookup_table = $get('lookup');
+        self::$dependency_map = $get('dep_map');
+        self::$sitewide_plugins = $get('sitewide');
     }
 
     private static function get_restrictable_set() {
@@ -829,10 +914,6 @@ class SHYPDR_Early_Filter {
 
     private static function get_restriction_rules() {
         return self::$restriction_rules ?? [];
-    }
-
-    private static function get_lookup_table() {
-        return self::$lookup_table ?? [];
     }
 
     private static function get_dependency_map() {
@@ -848,58 +929,29 @@ class SHYPDR_Early_Filter {
     }
 
     /**
-     * Filter sitewide plugins for multisite
-     */
-    public static function filter_sitewide_plugins($plugins) {
-        if (!is_array($plugins)) {
-            return $plugins;
-        }
-
-        $plugin_list = array_keys($plugins);
-        $filtered = self::filter_plugins($plugin_list);
-
-        $result = [];
-        foreach ($filtered as $plugin) {
-            if (isset($plugins[$plugin])) {
-                $result[$plugin] = $plugins[$plugin];
-            }
-        }
-
-        return $result;
-    }
-
-    /**
      * Store filter data for main plugin
      */
     public static function store_filter_data() {
-        $GLOBALS['shypdr_mu_filter_data'] = [
-            'filtered' => self::$filtered,
-            'original_count' => self::$original_count,
-            'filtered_count' => self::$filtered_count,
-            'loaded_plugins' => self::$loaded_plugins,
-            'restricted_plugins' => self::$restricted_plugins,
-            'needed_plugins' => self::$needed_plugins,
-            'original_plugins' => self::$original_plugins,
-            'reduction_percent' => self::$original_count > 0
-                ? round((self::$filtered_count / self::$original_count) * 100, 1)
-                : 0
-        ];
-    }
+        $original = self::get_original_plugins();
+        $loaded = $restricted = [];
+        foreach ($original as $plugin_path) {
+            if (self::is_hidden($plugin_path)) {
+                $restricted[] = self::get_plugin_slug($plugin_path);
+            } else {
+                $loaded[] = $plugin_path;
+            }
+        }
 
-    /**
-     * Get filter statistics
-     */
-    public static function get_stats() {
-        return [
-            'original_count' => self::$original_count,
-            'loaded_count' => count(self::$loaded_plugins),
-            'filtered_count' => self::$filtered_count,
-            'reduction_percent' => self::$original_count > 0
-                ? round((self::$filtered_count / self::$original_count) * 100, 1)
-                : 0,
-            'restricted_plugins' => self::$restricted_plugins,
+        $GLOBALS['shypdr_mu_filter_data'] = [
+            'filtered' => self::$lists !== null,
+            'original_count' => count($original),
+            'filtered_count' => count($restricted),
+            'loaded_plugins' => $loaded,
+            'restricted_plugins' => $restricted,
             'needed_plugins' => self::$needed_plugins,
-            'loaded_plugins' => self::$loaded_plugins
+            'original_plugins' => $original,
+            'site_id' => self::$site_id,
+            'reduction_percent' => $original ? round(count($restricted) / count($original) * 100, 1) : 0
         ];
     }
 }

@@ -27,7 +27,7 @@ Instead of loading 120 plugins for every page, we load only 12-45 plugins for th
 * **Zero configuration needed** - works automatically
 * **Zero broken functionality** - intelligent dependency detection
 * **Automatic dependency resolution** - understands plugin ecosystems
-* **Multi-layer caching** - 60-75% faster on cached requests
+* **Pre-computed page index** - what each page needs is worked out when it is saved, not when it is visited
 * **Admin-only debug widget** - real-time performance monitoring
 
 = How It Works =
@@ -49,8 +49,9 @@ The plugin automatically detects which plugins are needed via:
 1. **URL-based detection** - Recognizes WooCommerce, courses, membership, blog pages
 2. **Content analysis** - Scans post content for shortcodes and page builder widgets
 3. **Dependency resolution** - Automatically loads all required plugin dependencies
-4. **User role detection** - Loads extra plugins for logged-in users, affiliates, members
-5. **Smart defaults** - Always loads essential plugins (page builders, theme cores)
+4. **Site-wide content** - Headers, footers, popups, widgets, menus and theme files that can appear on any page
+5. **Request signals** - Add-to-cart, download and referral links, and visitors with items in their cart
+6. **Smart defaults** - Only large, known plugins and their add-ons can be left out; everything else always loads
 
 = Supported Plugin Ecosystems =
 
@@ -68,19 +69,19 @@ The plugin automatically detects which plugins are needed via:
 * Never filters AJAX requests
 * Never filters REST API requests
 * Never filters WP-CRON requests
-* Validates plugin existence before loading
+* Never filters sitemaps, feeds, previews and page-builder editors
 * Maintains WordPress native plugin load order
-* Falls back to loading all plugins if anything breaks
+* Loads all plugins whenever the filter is unsure or fails
 * **Security:** Debug widget only visible to administrators
 * **Security:** Plugin info hidden from frontend users and visitors
-* **Clean:** No error logging or debug output
+* **Clean:** Nothing is logged unless you turn on Runtime Logging
 
 = Performance Optimization =
 
 * **Expected reduction:** 85-90% fewer plugins loading on most pages
 * **Speed improvement:** 65-75% faster page loads
 * **Memory savings:** 40-60% less memory usage
-* **Filter overhead:** < 2.5ms per request
+* **Filter overhead:** well below 1 ms per request with OPcache
 * **Server cost reduction:** 60-70% for same traffic
 
 = What's New in v6.1.1 =
@@ -199,10 +200,11 @@ Dual-layer caching system:
 Settings page at **Settings > Samybaxy's Hyperdrive** with:
 * Enable/disable plugin filtering checkbox
 * Enable/disable debug widget checkbox
-* Intelligent plugin scanner with visual cards
+* Essential Plugins tab: which plugins can be left out, why, and a "Never restrict" switch for each
+* List of the plugins that load on every page, and what uses them
 * Dependency map viewer with statistics
-* Performance logs showing recent page loads
-* Cache statistics and management
+* Performance logs showing recent page loads (with Runtime Logging on)
+* Buttons to rebuild or clear the stored data
 * Stats: plugins loaded, plugins filtered, reduction percentage
 
 = Debug Widget =
@@ -214,8 +216,7 @@ Floating widget that appears on frontend when enabled:
 * Shows plugins loaded this page
 * Shows plugins filtered out
 * Shows reduction percentage
-* Lists essential detected plugins
-* Shows sample of filtered out plugins
+* Lists the loaded and the filtered out plugins
 * Fully interactive with expand/collapse
 * Responsive design (works on mobile)
 
@@ -243,16 +244,11 @@ Typical performance improvements:
 
 That's it! The plugin works automatically with zero configuration.
 
-= MU-Loader Installation (Recommended) =
+= MU-Loader =
 
-For best performance, install the MU-loader:
+Filtering has to happen before WordPress loads plugins. A small file in the mu-plugins folder does that; without it nothing is filtered. It is installed when you activate the plugin.
 
-1. After activating the plugin, go to Settings > Samybaxy's Hyperdrive
-2. Click "Install MU-Loader Now" button (if prompted)
-3. The MU-loader will be automatically installed
-4. This enables filtering BEFORE WordPress loads plugins
-
-Alternatively, manually copy:
+If the folder is not writable, Settings > Samybaxy's Hyperdrive says so. Click "Install MU-Loader Now" there after changing the permissions, or copy the file yourself:
 * From: `wp-content/plugins/samybaxy-hyperdrive/mu-loader/shypdr-mu-loader.php`
 * To: `wp-content/mu-plugins/shypdr-mu-loader.php`
 
@@ -279,7 +275,11 @@ Yes! Elementor + Pro + all add-ons are fully supported.
 
 = What if plugins break? =
 
-The system automatically detects issues and loads all plugins as a fallback. You can also disable filtering temporarily from Settings > Samybaxy's Hyperdrive.
+If a page misses something, set the plugin it belongs to to "Never restrict" on the Essential Plugins tab. You can also turn filtering off in Settings > Samybaxy's Hyperdrive.
+
+If you cannot reach wp-admin, add this line to `wp-config.php`. Every plugin then loads on every page:
+
+`define( 'SHYPDR_DISABLE', true );`
 
 = Does it require configuration? =
 
@@ -303,15 +303,15 @@ Yes! Faster pages rank better in Google. Core Web Vitals improvements directly i
 
 = Is it safe? =
 
-Yes. The plugin understands dependencies, won't break functionality, and has automatic fallbacks.
+WordPress admin, AJAX, REST API and cron requests always load every plugin, and so does every page the plugin is unsure about. It cannot know everything a theme or plugin does in its own code, so check your important pages, checkout above all, after turning filtering on.
 
 = How much memory does it use? =
 
-~110KB additional overhead (includes caching system).
+The data read on every request is one option. In our benchmark with 500 indexed posts it takes about 25 KB.
 
 = How fast is the filter? =
 
-0.3-0.8ms per request (cached) or 1.2-2.1ms (uncached). Target is < 2.5ms.
+About 0.2 ms per request in the same benchmark with OPcache, and about 1.2 ms without. The result depends on your server and the number of plugins.
 
 = Can I customize which plugins are essential? =
 
@@ -320,13 +320,32 @@ Yes! Go to Settings > Samybaxy's Hyperdrive > Essential Plugins tab to customize
 = How do I debug if something breaks? =
 
 1. Go to Settings > Samybaxy's Hyperdrive
-2. Check "Recent Performance Logs" to see which plugins were loaded
+2. Turn on "Runtime Logging" and browse the site; "Recent Performance Logs" then shows which plugins were loaded
 3. Enable "Debug Widget" to see real-time stats on frontend (admin only)
 4. Temporarily disable filtering to verify it's the cause
 
 = Does it work with multisite? =
 
-Not yet. On a multisite network the plugin can be active, but it does not filter anything: every plugin loads as usual.
+Filtering on networks is new and off by default: every plugin loads as usual. To try it, on a test network first, add this line to `wp-config.php`:
+
+`define( 'SHYPDR_MULTISITE', true );`
+
+Each site has its own settings, index and log. Both the plugins of the site and those activated for the whole network can be left out. After a plugin is activated or deactivated for the network, a site filters again as soon as it has been scanned. Only network administrators can install the MU-loader file.
+
+= My page builder or tool needs all plugins while editing. What can I do? =
+
+The editors of Elementor, Beaver Builder, Divi, Oxygen, Bricks, Breakdance, WPBakery, Thrive Architect, Brizy, Avada and SiteOrigin are recognised. For another one, name the parameter it adds to the address in `wp-config.php`. Requests with one of these parameters load every plugin:
+
+`define( 'SHYPDR_BYPASS_QUERY_KEYS', 'my_editor,other_editor' );`
+
+= Can a post be too large to be scanned? =
+
+Yes, if it needs more memory than PHP is allowed to use. After two failed attempts the post is skipped, every plugin loads where it is shown, and the settings page lists it. It is scanned again after it is edited or after Clear Caches.
+
+= Are there things it cannot detect? =
+
+* JetEngine listings that get their items from the Query Builder. If such a listing shows products, courses or the like, set the plugin to "Never restrict".
+* Theme files are searched for shortcodes, Elementor templates and WooCommerce carts. Output that a plugin or theme creates in another way is not found.
 
 == Screenshots ==
 

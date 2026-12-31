@@ -12,24 +12,21 @@ final class AddonParentsTest extends UnitTestCase {
         $GLOBALS['META'][2]['_elementor_data'] = el(['jet-woo-products']);
         mkpost(3, 'page', 'about', 'plain');
         shypdr_run_full_rebuild(true);
-        return $GLOBALS['OPT']['shypdr_mu_payload'];
+        return $this->written();
     }
 
-    private function loaded($uri, $payload, $version = '') {
-        $loader = SHYPDR_TESTS_PLUGIN_ROOT . ($version ? "/tests/fixtures/loader-$version.php" : '/mu-loader/shypdr-mu-loader.php');
-        return $this->request($uri, $payload, ['options' => ['active_plugins' => $GLOBALS['OPT']['active_plugins']]], $loader)['loaded'];
+    private function loaded($uri, $payload) {
+        return $this->request($uri, $payload, ['options' => ['active_plugins' => $GLOBALS['OPT']['active_plugins']]])['loaded'];
     }
 
-    public function test_jetengine_page_does_not_bring_woocommerce_with_any_loader() {
+    public function test_jetengine_page_does_not_bring_woocommerce() {
         $payload = $this->build();
-        foreach (['', '6.1.11', '6.1.10'] as $version) {
-            $this->assertNotContains('woocommerce', $this->loaded('/listing/', $payload, $version), $version);
-            $this->assertNotContains('jet-woo-builder', $this->loaded('/listing/', $payload, $version), $version);
-            $this->assertContains('jet-engine', $this->loaded('/listing/', $payload, $version));
-            foreach (['/bundle/', '/shop/', '/product/x/', '/cart/'] as $uri) {
-                $this->assertContains('jet-woo-builder', $this->loaded($uri, $payload, $version), "$version $uri");
-                $this->assertContains('woocommerce', $this->loaded($uri, $payload, $version), "$version $uri");
-            }
+        $this->assertNotContains('woocommerce', $this->loaded('/listing/', $payload));
+        $this->assertNotContains('jet-woo-builder', $this->loaded('/listing/', $payload));
+        $this->assertContains('jet-engine', $this->loaded('/listing/', $payload));
+        foreach (['/bundle/', '/shop/', '/product/x/', '/cart/'] as $uri) {
+            $this->assertContains('jet-woo-builder', $this->loaded($uri, $payload), $uri);
+            $this->assertContains('woocommerce', $this->loaded($uri, $payload), $uri);
         }
     }
 
@@ -42,10 +39,9 @@ final class AddonParentsTest extends UnitTestCase {
         mkpost(100, 'elementor_library', 'header');
         $GLOBALS['META'][100] = ['_elementor_template_type' => 'header', '_elementor_data' => el(['jet-listing-grid'])];
         $payload = $this->build();
-        $this->assertSame(['jet-engine'], $payload['sitewide']);
-        foreach (['', '6.1.11', '6.1.10'] as $version) {
-            $this->assertNotContains('woocommerce', $this->loaded('/about/', $payload, $version));
-        }
+        $this->assertSame(['jet-engine'], $GLOBALS['OPT']['shypdr_sitewide_plugins']);
+        $this->assertSame(['jetformbuilder'], $payload['always'], 'JetEngine itself is never restricted');
+        $this->assertNotContains('woocommerce', $this->loaded('/about/', $payload));
     }
 
     public function test_addon_comes_with_jetengine_when_its_other_parent_is_never_restricted() {

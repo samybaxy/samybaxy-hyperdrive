@@ -1,8 +1,6 @@
 <?php
 
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\Attributes\PreserveGlobalState;
-use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 
 require_once __DIR__ . '/../fixtures/site.php';
 
@@ -116,16 +114,35 @@ final class ReleaseComparisonTest extends UnitTestCase {
         $this->assertSame([], $this->newlyRestricted([self::loader('6.1.11'), self::oldPayload()], [self::loader(''), $payload]));
     }
 
-    #[DataProvider('olderLoaders')]
-    #[RunInSeparateProcess]
-    #[PreserveGlobalState(false)]
-    public function test_older_loader_reads_the_new_payload_and_restricts_only_what_is_listed($version) {
-        define('SHYPDR_MU_LOADER_VERSION', $version); // it is still in place, for example in a read-only folder
+    /** With a stored menu link nothing but the form in the footer is needed everywhere. */
+    public function test_a_stored_menu_link_does_not_keep_its_plugin_on_every_page() {
+        $this->boot();
+        shypdr_tests_fixture_site();
+        shypdr_tests_fixture_widgets_and_menu(true);
+        shypdr_run_full_rebuild(true);
+        $expected = array_filter(array_map(static fn($plugins) => array_values(array_diff($plugins, ['fluentform'])), self::allowed()));
+        $diff = $this->newlyRestricted([self::loader('6.1.11'), self::oldPayload()], [self::loader(''), $GLOBALS['OPT']['shypdr_mu_payload']]);
+        $this->assertEquals($expected, $diff);
+    }
+
+    /** S-04: 6.1.11 looked for these words anywhere in the address. The query string is not where the request goes. */
+    const WORDS_IN_THE_QUERY = ['/about/?redirect_to=/wp-admin/profile.php', '/about/?from=/wp-login.php', '/about/?u=/wp-json/wp/v2/posts', '/about/?note=wc-api=1', '/about/?my-wc-ajax=1'];
+
+    public function test_bypass_words_in_the_query_string_no_longer_load_everything() {
         $payload = $this->buildSite();
-        $diff = $this->newlyRestricted([self::loader($version), self::oldPayload()], [self::loader($version), $payload]);
-        foreach ($diff as $uri => $plugins) {
-            $this->assertSame([], array_values(array_diff($plugins, array_keys(self::NEWLY_RESTRICTED[$uri] ?? []))), "$version on $uri");
+        $options = ['options' => ['active_plugins' => $GLOBALS['OPT']['active_plugins']]];
+        $plain = $this->request('/about/', $payload, $options)['loaded'];
+        foreach (self::WORDS_IN_THE_QUERY as $uri) {
+            $this->assertTrue($this->request($uri, self::oldPayload(), $options, self::loader('6.1.11'))['bypassed'], $uri);
+            $this->assertSame($plain, $this->request($uri, $payload, $options)['loaded'], $uri);
         }
+    }
+
+    /** They look for names that format 3 does not have, and then leave nothing out. */
+    #[DataProvider('olderLoaders')]
+    public function test_older_loader_with_a_new_payload_restricts_nothing($version) {
+        $payload = $this->buildSite();
+        $this->assertSame([], $this->newlyRestricted([self::loader($version), ['enabled' => true, 'restrictable' => []]], [self::loader($version), $payload]));
     }
 
     public static function olderLoaders() {

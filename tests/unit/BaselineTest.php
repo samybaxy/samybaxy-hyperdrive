@@ -41,10 +41,10 @@ final class BaselineTest extends UnitTestCase {
         update_option('shypdr_last_rebuild_at', time()); // without an index nothing is restrictable
         update_option('shypdr_restrictable_plugins', ['woocommerce']);
         update_option('shypdr_url_requirements', ['landing' => ['woocommerce']]);
-        $payload = $GLOBALS['OPT']['shypdr_mu_payload'];
+        $payload = $this->written();
         $this->assertTrue($payload['enabled']);
-        $this->assertSame(['woocommerce'], $payload['restrictable']);
-        $this->assertSame(['landing' => ['woocommerce']], $payload['lookup']);
+        $this->assertSame(['woocommerce'], $payload['slugs']);
+        $this->assertSame(['landing' => ['woocommerce']], $payload['needs']);
         $this->assertTrue($GLOBALS['OPT_AUTOLOAD']['shypdr_mu_payload']);
     }
 
@@ -56,10 +56,10 @@ final class BaselineTest extends UnitTestCase {
         mkpost(3, 'elementor_library', 'site-header');
         $GLOBALS['META'][3] = ['_elementor_template_type' => 'header', '_elementor_conditions' => ['include/general'], '_elementor_data' => el(['woocommerce-menu-cart'])];
         shypdr_run_full_rebuild(true);
-        $payload = $GLOBALS['OPT']['shypdr_mu_payload'];
-        $this->assertEqualsCanonicalizing(['woocommerce', 'shop-addon'], $payload['restrictable']);
-        $this->assertSame(['woocommerce'], $payload['sitewide']);
-        $this->assertSame(['woocommerce'], $payload['lookup']['landing']);
+        $payload = $this->written();
+        $this->assertEqualsCanonicalizing(['woocommerce', 'shop-addon'], $payload['slugs']);
+        $this->assertSame(['shop-addon', 'woocommerce'], $payload['always']);
+        $this->assertSame(['shop-addon', 'woocommerce'], $payload['needs']['landing']);
         $this->assertContains('shop', $payload['rules']['woocommerce']['keywords']);
         $this->assertFalse(SHYPDR_Requirements_Cache::is_payload_stale());
     }

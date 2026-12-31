@@ -37,6 +37,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 class SHYPDR_Dependency_Detector {
 
     /**
+     * Plugins mentioned in each plugin's main file: path => [file state, slugs]
+     */
+    const MENTIONS_OPTION = 'shypdr_code_mentions';
+
+    /**
      * Option name for storing dependency map
      */
     const DEPENDENCY_MAP_OPTION = 'shypdr_dependency_map';
@@ -414,7 +419,7 @@ class SHYPDR_Dependency_Detector {
      * @return array Dependency map
      */
     public static function build_dependency_map() {
-        $active_plugins = get_option( 'active_plugins', [] );
+        $active_plugins = SHYPDR_Active_Plugins::get_paths();
         $dependency_map = [];
 
         // Layer 1: Try WordPress 6.5+ native dependency system first
@@ -424,7 +429,7 @@ class SHYPDR_Dependency_Detector {
 
         // Layers 2-5: Scan each plugin for additional dependencies
         foreach ( $active_plugins as $plugin_path ) {
-            $slug = self::get_plugin_slug( $plugin_path );
+            $slug = SHYPDR_Active_Plugins::get_slug( $plugin_path );
             $dependencies = self::detect_plugin_dependencies( $plugin_path, $dependency_map );
 
             if ( ! empty( $dependencies ) ) {
@@ -444,9 +449,10 @@ class SHYPDR_Dependency_Detector {
         }
 
         // Point dependencies at the folder name that is active on this site
-        $active_slugs = array_map( [ __CLASS__, 'get_plugin_slug' ], $active_plugins );
+        $active_slugs = array_map( [ 'SHYPDR_Active_Plugins', 'get_slug' ], $active_plugins );
         foreach ( $dependency_map as $slug => $data ) {
             foreach ( $data['depends_on'] as $i => $parent ) {
+                $dependency_map[ $slug ]['depends_on'][ $i ] = SHYPDR_Active_Plugins::from_wporg_slug( $parent, $active_slugs );
                 $alias = self::$slug_aliases[ $parent ] ?? '';
                 if ( '' !== $alias && $alias !== $slug && ! in_array( $parent, $active_slugs, true ) && in_array( $alias, $active_slugs, true ) ) {
                     $dependency_map[ $slug ]['depends_on'][ $i ] = $alias;
@@ -524,7 +530,7 @@ class SHYPDR_Dependency_Detector {
         WP_Plugin_Dependencies::initialize();
 
         foreach ( $active_plugins as $plugin_path ) {
-            $slug = self::get_plugin_slug( $plugin_path );
+            $slug = SHYPDR_Active_Plugins::get_slug( $plugin_path );
 
             // Check if this plugin has dependencies via WP core
             if ( WP_Plugin_Dependencies::has_dependencies( $plugin_path ) ) {
@@ -564,7 +570,7 @@ class SHYPDR_Dependency_Detector {
      */
     private static function detect_plugin_dependencies( $plugin_path, $existing_map = [] ) {
         $plugin_file = WP_PLUGIN_DIR . '/' . $plugin_path;
-        $slug = self::get_plugin_slug( $plugin_path );
+        $slug = SHYPDR_Active_Plugins::get_slug( $plugin_path );
         $dependencies = [];
 
         if ( ! file_exists( $plugin_file ) ) {
@@ -600,24 +606,39 @@ class SHYPDR_Dependency_Detector {
     /**
      * Find the active plugins that each active plugin's main file mentions
      *
+     * Reading and searching the files is the slowest part of a rebuild, so what was
+     * found is kept until a file changes.
+     *
      * @param array $active_plugins List of active plugin paths
      * @return array Plugin slug => mentioned slugs
      */
     private static function find_mentions( $active_plugins ) {
-        $active_slugs = array_map( [ __CLASS__, 'get_plugin_slug' ], $active_plugins );
+        $active_slugs = array_map( [ 'SHYPDR_Active_Plugins', 'get_slug' ], $active_plugins );
         $mentions = [];
+        $known = get_option( self::MENTIONS_OPTION, [] );
+        $known = is_array( $known ) ? $known : [];
+        $current = [];
 
         foreach ( $active_plugins as $plugin_path ) {
             $plugin_file = WP_PLUGIN_DIR . '/' . $plugin_path;
             if ( ! file_exists( $plugin_file ) ) {
                 continue;
             }
-            $slug = self::get_plugin_slug( $plugin_path );
-            $found = array_diff( array_intersect( self::with_aliases( self::analyze_code_dependencies( $plugin_file ) ), $active_slugs ), [ $slug ] );
+            // The plugin version stands for the lists of class names and hooks above
+            $state = SHYPDR_VERSION . ':' . filemtime( $plugin_file ) . ':' . filesize( $plugin_file );
+            if ( ( $known[ $plugin_path ][0] ?? '' ) !== $state || ! is_array( $known[ $plugin_path ][1] ?? null ) ) {
+                $known[ $plugin_path ] = [ $state, array_values( self::analyze_code_dependencies( $plugin_file ) ) ];
+            }
+            $current[ $plugin_path ] = $known[ $plugin_path ];
+
+            $slug = SHYPDR_Active_Plugins::get_slug( $plugin_path );
+            $found = array_diff( array_intersect( self::with_aliases( $current[ $plugin_path ][1] ), $active_slugs ), [ $slug ] );
             if ( ! empty( $found ) ) {
                 $mentions[ $slug ] = array_values( $found );
             }
         }
+
+        update_option( self::MENTIONS_OPTION, $current, false );
 
         return $mentions;
     }
@@ -759,7 +780,7 @@ class SHYPDR_Dependency_Detector {
      * @return array Array of detected plugin slugs
      */
     private static function detect_pattern_dependencies( $plugin_path ) {
-        $slug = self::get_plugin_slug( $plugin_path );
+        $slug = SHYPDR_Active_Plugins::get_slug( $plugin_path );
         $dependencies = [];
 
         // Pattern rules: regex => parent plugin
@@ -834,7 +855,7 @@ class SHYPDR_Dependency_Detector {
         // Build active slugs set for O(1) lookup
         $active_slugs = [];
         foreach ( $active_plugins as $plugin_path ) {
-            $active_slugs[ self::get_plugin_slug( $plugin_path ) ] = true;
+            $active_slugs[ SHYPDR_Active_Plugins::get_slug( $plugin_path ) ] = true;
         }
 
         foreach ( self::$known_ecosystems as $parent => $children ) {
@@ -1018,7 +1039,7 @@ class SHYPDR_Dependency_Detector {
         // Build active slugs set for O(1) lookup
         $active_set = [];
         foreach ( $active_plugins as $plugin_path ) {
-            $slug = self::get_plugin_slug( $plugin_path );
+            $slug = SHYPDR_Active_Plugins::get_slug( $plugin_path );
             $active_set[ $slug ] = true;
         }
 
@@ -1080,24 +1101,11 @@ class SHYPDR_Dependency_Detector {
     }
 
     /**
-     * Extract plugin slug from path
-     *
-     * @param string $plugin_path e.g., "elementor/elementor.php" or "hello.php"
-     * @return string e.g., "elementor" or "hello-dolly"
+     * Forget what has been read in this request
      */
-    public static function get_plugin_slug( $plugin_path ) {
-        // Special case for hello.php (WordPress core oddity)
-        if ( 'hello.php' === $plugin_path ) {
-            return 'hello-dolly';
-        }
-
-        // Standard case: slug is directory name
-        if ( str_contains( $plugin_path, '/' ) ) {
-            return dirname( $plugin_path );
-        }
-
-        // Single-file plugin: slug is filename without .php
-        return str_replace( '.php', '', $plugin_path );
+    public static function flush() {
+        self::$cached_map = null;
+        self::$circular_deps_cache = null;
     }
 
     /**

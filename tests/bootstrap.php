@@ -43,10 +43,19 @@ function shypdr_tests_reset() {
     $GLOBALS['POSTS']     = [];
     $GLOBALS['POST_TYPES_PRIVATE'] = [];
     $GLOBALS['POST_TYPE_ARGS'] = [];
+    $GLOBALS['UNREGISTERED'] = []; // post types a filtered request does not know
+    $GLOBALS['TERMS']     = []; // ID => [taxonomy, name, slug]
     $GLOBALS['TAXONOMIES'] = ['category' => [['post'], 'category'], 'post_tag' => [['post'], 'tag']];
     $GLOBALS['HOME']      = 'http://example.test';
     $GLOBALS['MULTISITE'] = false;
+    $GLOBALS['SITE']      = 1;
+    $GLOBALS['SITE_STACK'] = [];
+    $GLOBALS['SITES']     = [1 => null]; // ID => state of the sites that are not current
+    $GLOBALS['NETWORK_OPT'] = [];
+    $GLOBALS['OTHER_NETWORKS'] = []; // ID => options
     $GLOBALS['BLOCK_THEME'] = false;
+    $GLOBALS['THEME_DIRS'] = []; // folder of the theme, and of its parent
+    $GLOBALS['ON_META_READ'] = null; // called with a post ID and a key
     $GLOBALS['BLOCK_FILES'] = ['wp_template' => [], 'wp_template_part' => []]; // [type][slug] = content or [member => value]
     $GLOBALS['PATTERNS']  = []; // slug => content
     $GLOBALS['wp_registered_widgets'] = [];
@@ -84,6 +93,9 @@ function shypdr_tests_callbacks($h) {
     ksort($GLOBALS['wp_filter'][$h]);
     return array_merge(...array_values($GLOBALS['wp_filter'][$h]));
 }
+function has_filter($h) {
+    return !empty($GLOBALS['wp_filter'][$h]);
+}
 function apply_filters($h, $v = null, ...$args) {
     foreach (shypdr_tests_callbacks($h) as [$cb, $n]) {
         $v = call_user_func_array($cb, array_slice(array_merge([$v], $args), 0, $n));
@@ -105,11 +117,19 @@ function hooked($h) {
 function get_option($k, $d = false) {
     return array_key_exists($k, $GLOBALS['OPT']) ? apply_filters("option_$k", $GLOBALS['OPT'][$k], $k) : $d;
 }
+function wp_set_option_autoload($k, $autoload) {
+    if (!array_key_exists($k, $GLOBALS['OPT'])) {
+        return false;
+    }
+    $GLOBALS['OPT_AUTOLOAD'][$k] = $autoload;
+    return true;
+}
 function update_option($k, $v, $autoload = null) {
     if (!array_key_exists($k, $GLOBALS['OPT'])) {
         return add_option($k, $v, '', $autoload);
     }
     $old = $GLOBALS['OPT'][$k];
+    $v = apply_filters("pre_update_option_$k", $v, $old, $k);
     if ($v === $old || serialize($v) === serialize($old)) {
         return false;
     }
@@ -118,6 +138,7 @@ function update_option($k, $v, $autoload = null) {
     if ($autoload !== null) {
         $GLOBALS['OPT_AUTOLOAD'][$k] = $autoload;
     }
+    do_action("update_option_$k", $old, $v, $k);
     do_action('updated_option', $k, $old, $v);
     return true;
 }
@@ -128,6 +149,7 @@ function add_option($k, $v = '', $dep = '', $autoload = null) {
     n("update_option:$k");
     $GLOBALS['OPT'][$k] = $v;
     $GLOBALS['OPT_AUTOLOAD'][$k] = $autoload;
+    do_action("add_option_$k", $k, $v);
     do_action('added_option', $k, $v);
     return true;
 }
@@ -151,6 +173,41 @@ function delete_transient($k) {
     return true;
 }
 
+/* Multisite: options, posts, meta, transients and cron belong to one site each ---- */
+
+const SHYPDR_TESTS_SITE_STATE = ['OPT', 'OPT_AUTOLOAD', 'POSTS', 'META', 'TRANSIENT', 'CRON'];
+
+function get_current_blog_id() { return $GLOBALS['SITE']; }
+function get_current_network_id() { return 1; }
+function ms_is_switched() { return $GLOBALS['SITE_STACK'] !== []; }
+function shypdr_tests_go_to($id) {
+    $GLOBALS['SITES'][$GLOBALS['SITE']] = array_map(static fn($k) => $GLOBALS[$k], array_combine(SHYPDR_TESTS_SITE_STATE, SHYPDR_TESTS_SITE_STATE));
+    $new = $GLOBALS['SITES'][$id] ?? [];
+    foreach (SHYPDR_TESTS_SITE_STATE as $k) {
+        $GLOBALS[$k] = $new[$k] ?? [];
+    }
+    $prev = $GLOBALS['SITE'];
+    $GLOBALS['SITE'] = $id;
+    do_action('switch_blog', $id, $prev, 'switch');
+}
+function switch_to_blog($id) {
+    n('switch_to_blog');
+    $GLOBALS['SITE_STACK'][] = $GLOBALS['SITE'];
+    shypdr_tests_go_to($id);
+    return true;
+}
+function restore_current_blog() {
+    shypdr_tests_go_to(array_pop($GLOBALS['SITE_STACK']));
+    return true;
+}
+function get_sites($args = []) {
+    n('get_sites');
+    return array_slice(array_keys($GLOBALS['SITES']), $args['offset'] ?? 0, $args['number'] ?? 100);
+}
+function get_networks($args = []) { return array_merge([1], array_keys($GLOBALS['OTHER_NETWORKS'])); }
+function get_network_option($id, $k, $d = false) { return ((int) $id === 1 ? $GLOBALS['NETWORK_OPT'] : $GLOBALS['OTHER_NETWORKS'][$id])[$k] ?? $d; }
+function get_site_option($k, $d = false) { return get_network_option(1, $k, $d); }
+
 /* Posts ------------------------------------------------------------------ */
 
 function get_post($p = null) {
@@ -166,6 +223,9 @@ function get_posts($args = []) {
 function get_post_meta($id, $key = '', $single = false) {
     if ($key === '_elementor_data') {
         n('elementor_data_reads');
+    }
+    if ($GLOBALS['ON_META_READ']) {
+        $GLOBALS['ON_META_READ']((int) $id, $key);
     }
     return $GLOBALS['META'][(int) $id][$key] ?? '';
 }
@@ -204,7 +264,10 @@ function get_page_template_slug($id) {
     return $GLOBALS['META'][(int) $id]['_wp_page_template'] ?? '';
 }
 function get_post_type_object($t) {
-    return (object) (['public' => !in_array($t, $GLOBALS['POST_TYPES_PRIVATE'], true)] + ($GLOBALS['POST_TYPE_ARGS'][$t] ?? ['rewrite' => false, 'has_archive' => false]));
+    if (in_array($t, $GLOBALS['UNREGISTERED'], true)) {
+        return null;
+    }
+    return (object) (['public' => !in_array($t, $GLOBALS['POST_TYPES_PRIVATE'], true)] + ($GLOBALS['POST_TYPE_ARGS'][$t] ?? ['rewrite' => false, 'has_archive' => false]) + ['labels' => (object) ['archives' => "All $t"]]);
 }
 function post_type_exists($t) {
     return in_array($t, get_post_types(), true);
@@ -213,6 +276,7 @@ function post_type_exists($t) {
 function get_post_types($args = []) {
     $types = array_merge(['post', 'page', 'attachment', 'revision', 'nav_menu_item', 'product', 'lp_course'], array_column($GLOBALS['POSTS'], 'post_type'));
     $hidden = array_merge(['revision', 'nav_menu_item'], $GLOBALS['POST_TYPES_PRIVATE']);
+    $types = array_diff($types, $GLOBALS['UNREGISTERED']);
     $types = array_unique(empty($args['public']) ? $types : array_diff($types, $hidden));
     return array_combine($types, $types);
 }
@@ -230,6 +294,62 @@ function get_taxonomy($t) {
 function is_post_type_hierarchical($t) { return $t === 'page'; }
 function _prime_post_caches($ids, $terms = true, $meta = true) { n('primed'); }
 function maybe_unserialize($v) { return is_string($v) && preg_match('/^[aOs]:\d+:/', $v) ? unserialize($v) : $v; }
+function get_post_status($p) { return get_post($p)->post_status ?? false; }
+function get_permalink($p) {
+    $post = get_post($p);
+    $base = ['post' => '', 'page' => ''][$post->post_type] ?? $post->post_type . '/';
+    return home_url("/$base$post->post_name/");
+}
+function get_post_type_archive_link($t) { return post_type_exists($t) ? home_url("/$t-archive/") : false; }
+function get_term($id, $taxonomy = '') {
+    if (!taxonomy_exists($taxonomy)) {
+        return new WP_Error('invalid_taxonomy');
+    }
+    $term = $GLOBALS['TERMS'][$id] ?? null;
+    return $term && $term[0] === $taxonomy ? (object) ['term_id' => $id, 'taxonomy' => $term[0], 'name' => $term[1], 'slug' => $term[2]] : null;
+}
+function get_term_link($id, $taxonomy = '') {
+    $term = get_term($id, $taxonomy);
+    return is_wp_error($term) || !$term ? new WP_Error('invalid_term') : home_url('/' . get_taxonomy($taxonomy)->rewrite['slug'] . "/$term->slug/");
+}
+/** Core's function for menu items, shortened. */
+function wp_setup_nav_menu_item($item) {
+    foreach (['type', 'object', 'object_id'] as $k) {
+        $item->$k = $item->$k ?? get_post_meta($item->ID, "_menu_item_$k", true);
+    }
+    if ($item->type === 'post_type') {
+        $object = get_post_type_object($item->object);
+        $item->type_label = $object ? "One $item->object" : $item->object;
+        $target = get_post($item->object_id);
+        if (!$object || !$target || $target->post_status === 'trash') {
+            $item->_invalid = true;
+        }
+        $item->url = $target ? get_permalink($target) : '';
+        $item->title = $item->post_title === '' ? ($target->post_title ?? '#') : $item->post_title;
+    } elseif ($item->type === 'post_type_archive') {
+        if ($object = get_post_type_object($item->object)) {
+            $item->title = $item->post_title === '' ? $object->labels->archives : $item->post_title;
+        } else {
+            $item->_invalid = true;
+        }
+        $item->type_label = 'Post Type Archive';
+        $item->url = get_post_type_archive_link($item->object);
+    } elseif ($item->type === 'taxonomy') {
+        $term = get_term((int) $item->object_id, $item->object);
+        $found = $term && !is_wp_error($term);
+        if (!$found) {
+            $item->_invalid = true;
+        }
+        $item->type_label = taxonomy_exists($item->object) ? "One $item->object" : $item->object;
+        $item->url = $found ? get_term_link((int) $item->object_id, $item->object) : '';
+        $item->title = $item->post_title === '' ? ($found ? $term->name : "#$item->object_id (no title)") : $item->post_title;
+    } else {
+        $item->title = $item->post_title;
+        $item->url = get_post_meta($item->ID, '_menu_item_url', true);
+    }
+    return apply_filters('wp_setup_nav_menu_item', $item);
+}
+function flush_rewrite_rules($hard = true) { n('flush_rewrite_rules'); }
 function url_to_postid($u) {
     n('url_to_postid');
     return 0;
@@ -260,8 +380,10 @@ function wp_json_encode($v) { return json_encode($v); }
 function current_time($t) { return $t === 'mysql' ? gmdate('Y-m-d H:i:s') : time(); }
 function is_admin() { return $GLOBALS['IS_ADMIN']; }
 function is_multisite() { return $GLOBALS['MULTISITE']; }
-function home_url($p = '') { return $GLOBALS['HOME'] . $p; }
+function home_url($p = '') { return apply_filters('home_url', $GLOBALS['HOME'] . $p, $p); }
 function get_stylesheet() { return 'test-theme'; }
+function get_stylesheet_directory() { return $GLOBALS['THEME_DIRS'][0] ?? '/no-such-theme'; }
+function get_template_directory() { return end($GLOBALS['THEME_DIRS']) ?: '/no-such-theme'; }
 function wp_is_block_theme() { return $GLOBALS['BLOCK_THEME']; }
 function current_theme_supports($f) { return $GLOBALS['BLOCK_THEME'] && $f === 'block-templates'; }
 /** Customised templates (posts) win over the theme's and plugins' own, as in core. */
@@ -286,18 +408,18 @@ function wp_schedule_single_event($t, $h) { $GLOBALS['CRON'][$h] = $t; return tr
 function wp_clear_scheduled_hook($h) { unset($GLOBALS['CRON'][$h]); return 1; }
 function wp_using_ext_object_cache() { return false; }
 function wp_raise_memory_limit($c = 'admin') { return false; }
-function current_user_can($c) { return $GLOBALS['CAN']; }
+/** $GLOBALS['CAN'] is true, false or a list of what the user cannot do. */
+function current_user_can($c) { return is_array($GLOBALS['CAN']) ? !in_array($c, $GLOBALS['CAN'], true) : $GLOBALS['CAN']; }
 function plugin_dir_path($f) { return rtrim(dirname($f), '/') . '/'; }
 function plugin_dir_url($f) { return 'http://example.test/wp-content/plugins/' . basename(dirname($f)) . '/'; }
 function plugin_basename($f) { return basename(dirname($f)) . '/' . basename($f); }
 function register_activation_hook($f, $cb) {}
 function register_deactivation_hook($f, $cb) {}
-function register_uninstall_hook($f, $cb) {}
 function trailingslashit($s) { return rtrim($s, '/\\') . '/'; }
 function wp_mkdir_p($d) { return is_dir($d) || mkdir($d, 0777, true); }
 function wp_is_writable($p) { return is_writable($p); }
 function wp_delete_file($f) { return unlink($f); }
-function wp_upload_dir() { return ['basedir' => SHYPDR_TESTS_TMP . '/uploads', 'error' => false]; }
+function wp_upload_dir($time = null, $create = true) { return ['basedir' => SHYPDR_TESTS_TMP . '/uploads', 'error' => false]; }
 function wp_generate_password($len = 12, $special = true) { return substr(bin2hex(random_bytes($len)), 0, $len); }
 function wp_rand($min = 0, $max = 0) { return $GLOBALS['WP_RAND'] ?? $min; }
 function wp_opcache_invalidate($f, $force = false) { n('opcache_invalidate'); return true; }
@@ -380,6 +502,9 @@ class ShypdrFakeWpdb {
         if (preg_match('/ID > (\d+)/', $q, $m)) {
             $rows = array_filter($rows, static fn($p) => $p->ID > (int) $m[1]);
         }
+        if (preg_match('/WHERE ID = (\d+)/', $q, $m)) {
+            $rows = array_filter($rows, static fn($p) => $p->ID === (int) $m[1]);
+        }
         if (preg_match('/ID != (\d+)/', $q, $m)) {
             $rows = array_filter($rows, static fn($p) => $p->ID !== (int) $m[1]);
         }
@@ -410,6 +535,9 @@ class ShypdrFakeWpdb {
     }
     public function get_col($q) {
         n('db_queries');
+        if (strpos($q, 'SELECT option_name') !== false) {
+            return array_values(array_filter(array_keys($GLOBALS['OPT']), static fn($k) => strpos($k, 'shypdr_') === 0));
+        }
         if (strpos($q, 'SELECT post_content') !== false) {
             return array_map(static fn($p) => $p->post_content, $this->select($q));
         }
@@ -419,6 +547,10 @@ class ShypdrFakeWpdb {
         n('db_queries');
         if (preg_match("/SELECT option_value FROM wp_options WHERE option_name = '([^']+)'/", $q, $m)) {
             return $GLOBALS['OPT'][$m[1]] ?? null;
+        }
+        if (preg_match('/^SELECT (post_\w+) FROM wp_posts/', $q, $m)) {
+            $rows = $this->select($q);
+            return $rows ? reset($rows)->{$m[1]} : null;
         }
         return strpos($q, 'COUNT(*)') !== false ? (string) count($this->select($q)) : 0;
     }

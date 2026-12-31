@@ -23,7 +23,7 @@ final class RuntimeLogTest extends UnitTestCase {
             'restricted_plugins' => ['b'], 'needed_plugins' => [], 'original_plugins' => ['a/a.php', 'b/b.php'], 'reduction_percent' => 20,
         ];
         shypdr_install_mu_loader();
-        (new SHYPDR_Main())->log_mu_filter_results();
+        (new SHYPDR_Runtime())->log_mu_filter_results();
     }
 
     public function test_s01_entry_holds_the_path_but_nothing_from_the_query_string() {
@@ -111,6 +111,8 @@ final class RuntimeLogTest extends UnitTestCase {
         $this->assertNotContains('runtime.log', $this->logs());
     }
 
+    #[PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
     public function test_s01_clear_logs_and_uninstall_remove_every_log_file() {
         $this->boot();
         $this->logRequest('/a/');
@@ -123,8 +125,63 @@ final class RuntimeLogTest extends UnitTestCase {
             $this->assertSame([], $this->logs());
         }
         $this->logRequest('/a/');
-        shypdr_uninstall_handler();
+        define('WP_UNINSTALL_PLUGIN', self::HD);
+        require SHYPDR_TESTS_PLUGIN_ROOT . '/uninstall.php';
         $this->assertDirectoryDoesNotExist($this->dir());
         $this->assertSame([], array_values(preg_grep('/^shypdr_/', array_keys($GLOBALS['OPT']))));
+    }
+
+    /* B-26 ------------------------------------------------------------------ */
+
+    public function test_b26_entries_from_before_the_rotation_are_read_too() {
+        $this->boot([], false);
+        update_option('shypdr_runtime_logging', 1);
+        $this->logRequest('/first/');
+        $file = $this->dir() . '/' . $this->logs()[0];
+        rename($file, $file . '.1');
+        $this->logRequest('/second/');
+        $this->logRequest('/third/');
+        $this->assertSame(['/third/', '/second/', '/first/'], array_column(SHYPDR_Main::get_runtime_logs(), 'url'));
+        $this->assertSame(['/third/', '/second/'], array_column(SHYPDR_Main::get_runtime_logs(2), 'url'));
+        $this->assertSame(3, SHYPDR_Main::get_runtime_aggregates()['overall']['samples']);
+        $_GET['tab'] = 'performance';
+        ob_start();
+        (new SHYPDR_Main())->render_settings_page();
+        $_GET = [];
+        $this->assertStringContainsString('Computed from 3 logged samples', ob_get_clean());
+        unlink($file);
+        $this->assertSame(['/first/'], array_column(SHYPDR_Main::get_runtime_logs(), 'url'));
+    }
+
+    public function test_b26_table_is_newest_first_and_survives_incomplete_entries() {
+        $this->boot([], false);
+        update_option('shypdr_runtime_logging', 1);
+        $this->logRequest('/older/');
+        $this->logRequest('/newer/');
+        file_put_contents($this->dir() . '/' . $this->logs()[0], "{\"url\":\"/partial/\"}\n{}\nnot json\n", FILE_APPEND);
+        ob_start();
+        (new SHYPDR_Main())->render_settings_page();
+        $html = ob_get_clean();
+        $this->assertLessThan(strpos($html, '/newer/'), strpos($html, '/partial/'));
+        $this->assertLessThan(strpos($html, '/older/'), strpos($html, '/newer/'));
+    }
+
+    public function test_b26_pages_are_counted_once() {
+        $this->boot();
+        mkpost(1, 'page', 'services');
+        $this->save(mkpost(2, 'page', 'offers', '[products]', '2026-01-01 00:00:00', 1));
+        $this->save(mkpost(3, 'page', 'plain', 'text'));
+        $this->assertSame(1, SHYPDR_Requirements_Cache::get_stats()['pages']);
+        ob_start();
+        (new SHYPDR_Main())->render_settings_page();
+        $this->assertStringContainsString('<strong>1</strong> pages', ob_get_clean());
+    }
+
+    public function test_b26_nothing_is_stored_or_shown_that_has_no_use() {
+        $this->boot();
+        $GLOBALS['OPT']['shypdr_needs_setup'] = 1;
+        shypdr_first_time_setup();
+        $this->assertArrayNotHasKey('shypdr_activation_notice', $GLOBALS['TRANSIENT']);
+        $this->assertFalse(method_exists('SHYPDR_Detection_Cache', 'get_cache_stats'));
     }
 }

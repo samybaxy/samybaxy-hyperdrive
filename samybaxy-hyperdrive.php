@@ -22,6 +22,7 @@ if (!defined('ABSPATH')) {
 
 // Core initialization constants
 define('SHYPDR_VERSION', '6.1.11');
+define('SHYPDR_PAYLOAD_VERSION', 3); // format of the MU-loader's data, see SHYPDR_Mu_Payload
 define('SHYPDR_DIR', plugin_dir_path(__FILE__));
 define('SHYPDR_URL', plugin_dir_url(__FILE__));
 define('SHYPDR_BASENAME', plugin_basename(__FILE__));
@@ -40,9 +41,21 @@ spl_autoload_register(function ($class) {
     }
 });
 
-// Register the runtime init hook. SHYPDR_Main loads via the autoloader
-// the first time it's referenced (when this hook fires).
-add_action('plugins_loaded', [SHYPDR_Main::class, 'init'], 5);
+// Register the runtime init hook. SHYPDR_Runtime loads via the autoloader
+// the first time it's referenced (when this hook fires). It loads the admin
+// pages (SHYPDR_Main) in wp-admin only.
+add_action('plugins_loaded', [SHYPDR_Runtime::class, 'init'], 5);
+
+/**
+ * Whether changes to the current site concern this plugin. Always, except when code
+ * on a multisite network has switched to another site that does not use it.
+ *
+ * @return bool
+ */
+function shypdr_is_active_here() {
+    return !is_multisite() || !ms_is_switched() ||
+        (get_option('shypdr_enabled', false) && in_array(SHYPDR_BASENAME, SHYPDR_Active_Plugins::get_paths(), true));
+}
 
 /**
  * Rebuild the combined MU-loader payload whenever any of its source
@@ -64,13 +77,11 @@ function shypdr_maybe_rebuild_mu_payload($option) {
         'home',
     ];
 
-    if (!in_array($option, $sources, true)) {
+    if (!in_array($option, $sources, true) || !shypdr_is_active_here()) {
         return;
     }
 
-    if (class_exists('SHYPDR_Requirements_Cache')) {
-        SHYPDR_Requirements_Cache::write_mu_payload();
-    }
+    SHYPDR_Mu_Payload::write();
 }
 add_action('updated_option', 'shypdr_maybe_rebuild_mu_payload', 10, 1);
 add_action('added_option', 'shypdr_maybe_rebuild_mu_payload', 10, 1);
@@ -82,7 +93,7 @@ add_action('added_option', 'shypdr_maybe_rebuild_mu_payload', 10, 1);
  * @param string $option Option name that triggered the hook.
  */
 function shypdr_maybe_refresh_front_entry($option) {
-    if (in_array($option, ['show_on_front', 'page_on_front', 'posts_per_page', 'sticky_posts'], true)) {
+    if (in_array($option, ['show_on_front', 'page_on_front', 'posts_per_page', 'sticky_posts'], true) && shypdr_is_active_here()) {
         SHYPDR_Requirements_Cache::refresh_front_entry();
     }
 }
@@ -214,7 +225,7 @@ function shypdr_maybe_purge_page_cache($option) {
         return;
     }
 
-    shypdr_purge_page_cache();
+    SHYPDR_Mu_Payload::purge_page_cache();
 }
 add_action('updated_option', 'shypdr_maybe_purge_page_cache', 20, 1);
 
@@ -285,18 +296,18 @@ function shypdr_activation_handler() {
 
     // CRITICAL: Install/update MU-loader during activation. Single file
     // copy — fast and safe even on large sites.
-    shypdr_install_mu_loader();
+    if (shypdr_can_change_mu_loader()) {
+        shypdr_install_mu_loader();
+    }
 
     // Write a *minimal* MU-payload so the MU-loader has something valid
     // to read on the very first post-activation request. enabled=false
     // (which is the just-set default) means the MU-loader bails before
     // doing any filtering work, so an empty payload is fine here.
-    if (class_exists('SHYPDR_Requirements_Cache')) {
-        try {
-            SHYPDR_Requirements_Cache::write_mu_payload();
-        } catch (\Throwable $e) {
-            // Never let payload-write failure break activation.
-        }
+    try {
+        SHYPDR_Mu_Payload::write();
+    } catch (\Throwable $e) {
+        // Never let payload-write failure break activation.
     }
 
     // Store current version for upgrade detection
@@ -314,7 +325,7 @@ function shypdr_activation_handler() {
         "SELECT COUNT(*) FROM {$wpdb->posts}
          WHERE post_type = 'elementor_library' AND post_status = 'publish'"
     );
-    $active_count = count((array) get_option('active_plugins', []));
+    $active_count = count(SHYPDR_Active_Plugins::get_paths());
 
     if ($template_count < 50 && $active_count < 100) {
         // What does not fit in the time is finished by cron.
@@ -398,6 +409,36 @@ function shypdr_is_request_filtered() {
 }
 
 /**
+ * Filter: do not store rewrite rules that were made while plugins were left out of
+ * the request. Core makes new rules in the first request after a flush. Without the
+ * rules of the missing plugins, all their pages would be "not found" until the next
+ * flush. This request uses its own rules; a cron event makes complete ones.
+ *
+ * @param mixed $new Rules to be stored.
+ * @param mixed $old Stored rules.
+ * @return mixed
+ */
+function shypdr_keep_rewrite_rules($new, $old) {
+    if (empty($new)) {
+        return $new; // a flush
+    }
+    if (!wp_next_scheduled('shypdr_make_rewrite_rules')) {
+        wp_schedule_single_event(time(), 'shypdr_make_rewrite_rules');
+    }
+    return $old;
+}
+
+/**
+ * Cron handler: make and store the rewrite rules, unless that has happened.
+ */
+function shypdr_make_rewrite_rules() {
+    if (!shypdr_is_request_filtered() && !get_option('rewrite_rules')) {
+        flush_rewrite_rules(false);
+    }
+}
+add_action('shypdr_make_rewrite_rules', 'shypdr_make_rewrite_rules', 10, 0);
+
+/**
  * Cron handler: rebuild the site-wide plugins set.
  *
  * Triggered on edits to templates (header, footer, etc.) and reusable blocks.
@@ -421,7 +462,6 @@ function shypdr_run_sitewide_rebuild() {
     try {
         SHYPDR_Content_Analyzer::flush_templates();
         SHYPDR_Requirements_Cache::rebuild_sitewide_plugins();
-        SHYPDR_Requirements_Cache::write_mu_payload();
         if (SHYPDR_Requirements_Cache::run_index_build(20) === 'locked' && !wp_next_scheduled('shypdr_rebuild_sitewide')) {
             wp_schedule_single_event(time() + 60, 'shypdr_rebuild_sitewide');
         }
@@ -492,6 +532,7 @@ function shypdr_run_full_rebuild($include_heavy = true, $seconds = 20) {
         return ['lookup' => __('another rebuild is running; this one follows in the background', 'samybaxy-hyperdrive')];
     }
 
+    SHYPDR_Mu_Payload::hold();
     try {
         try {
             SHYPDR_Dependency_Detector::rebuild_dependency_map();
@@ -528,7 +569,8 @@ function shypdr_run_full_rebuild($include_heavy = true, $seconds = 20) {
         }
 
         try {
-            SHYPDR_Requirements_Cache::write_mu_payload();
+            SHYPDR_Mu_Payload::write();
+            SHYPDR_Mu_Payload::release();
             $results['payload'] = 'ok';
         } catch (\Throwable $e) {
             $results['payload'] = 'error: ' . $e->getMessage();
@@ -549,13 +591,29 @@ function shypdr_run_full_rebuild($include_heavy = true, $seconds = 20) {
 function shypdr_run_light_rebuild() {
     try {
         $results = ['sitewide' => SHYPDR_Requirements_Cache::rebuild_sitewide_plugins()];
-        SHYPDR_Requirements_Cache::write_mu_payload();
+        SHYPDR_Mu_Payload::write();
         $results['payload'] = 'ok';
         return $results;
     } catch (\Throwable $e) {
         return ['sitewide' => 'error: ' . $e->getMessage()];
     }
 }
+
+/**
+ * Rebuild when the network has activated or deactivated a plugin since this site was
+ * scanned. The MU-loader does not filter until then. Only the site on which it was
+ * done receives the activation hooks.
+ */
+function shypdr_follow_network_plugins() {
+    if (!is_multisite() || !get_option('shypdr_enabled', false)) {
+        return;
+    }
+    $payload = get_option('shypdr_mu_payload', []);
+    if (is_array($payload) && ($payload['network'] ?? '') !== SHYPDR_Active_Plugins::get_network_hash()) {
+        shypdr_reschedule_rebuild(15);
+    }
+}
+add_action('plugins_loaded', 'shypdr_follow_network_plugins', 6);
 
 /**
  * Queue a full rebuild, unless one is queued already.
@@ -577,7 +635,7 @@ function shypdr_reschedule_rebuild($delay) {
  * (menu cart) rendering empty because the sitewide-plugins set was never
  * built.
  *
- * This safety net runs on admin_init for users who can edit plugins, when
+ * This safety net runs on admin_init for administrators, when
  * Hyperdrive is enabled. It keeps the daily refresh scheduled and fills in the
  * cheap data (sitewide plugins, payload) when it is missing. Scanning plugins and
  * posts takes too long for a page load: that is queued, and a notice with a
@@ -586,7 +644,8 @@ function shypdr_reschedule_rebuild($delay) {
  * @since 6.1.8
  */
 function shypdr_admin_init_safety_net() {
-    if (!current_user_can('activate_plugins')) {
+    // Administrators of a site in a network cannot activate plugins
+    if (!current_user_can('manage_options')) {
         return;
     }
     if (!get_option('shypdr_enabled', false)) {
@@ -654,10 +713,17 @@ function shypdr_check_version_upgrade() {
 
     if (version_compare($stored_version, SHYPDR_VERSION, '<')) {
         // Cheap synchronous: update MU-loader file (single copy operation).
-        shypdr_install_mu_loader();
+        if (shypdr_is_mu_loader_installed() || shypdr_can_change_mu_loader()) {
+            shypdr_install_mu_loader();
+        }
 
         // Versions up to 6.1.10 logged full URLs to a guessable public file.
         shypdr_delete_runtime_logs(true);
+
+        // A list of every plugin with its description, stored by earlier versions
+        if (function_exists('wp_set_option_autoload')) {
+            wp_set_option_autoload('shypdr_plugin_analysis', false);
+        }
 
         // Store new version BEFORE scheduling cron so reruns are idempotent.
         update_option('shypdr_version', SHYPDR_VERSION);
@@ -682,7 +748,8 @@ add_action('admin_init', 'shypdr_check_version_upgrade');
  * keeps reporting the old version after a successful copy.
  */
 function shypdr_maybe_update_mu_loader() {
-    if (!defined('SHYPDR_MU_LOADER_VERSION') || SHYPDR_MU_LOADER_VERSION === SHYPDR_VERSION) {
+    if (!defined('SHYPDR_MU_LOADER_VERSION') ||
+        (SHYPDR_MU_LOADER_VERSION === SHYPDR_VERSION && shypdr_can_mu_loader_read_payload())) {
         return;
     }
     if (get_transient('shypdr_mu_update_attempt') === SHYPDR_VERSION) {
@@ -694,6 +761,15 @@ function shypdr_maybe_update_mu_loader() {
     shypdr_delete_runtime_logs(true);
 }
 add_action('plugins_loaded', 'shypdr_maybe_update_mu_loader', 1);
+
+/**
+ * Whether the MU-loader this request started with knows the current payload format.
+ *
+ * @return bool
+ */
+function shypdr_can_mu_loader_read_payload() {
+    return (defined('SHYPDR_MU_LOADER_PAYLOAD') ? SHYPDR_MU_LOADER_PAYLOAD : 2) >= SHYPDR_PAYLOAD_VERSION;
+}
 
 /**
  * Message for an MU-loader installation error code.
@@ -709,6 +785,16 @@ function shypdr_get_mu_error_message( $code ) {
         'copy_failed'    => __( 'Could not copy MU-loader file', 'samybaxy-hyperdrive' ),
     ];
     return $messages[ $code ] ?? __( 'Unknown error', 'samybaxy-hyperdrive' );
+}
+
+/**
+ * Whether the MU-loader file may be installed or removed in this request. On a
+ * multisite network it runs on every site, so that is up to the network's admins.
+ *
+ * @return bool
+ */
+function shypdr_can_change_mu_loader() {
+    return !is_multisite() || (defined('WP_CLI') && WP_CLI) || current_user_can('manage_network_plugins');
 }
 
 /**
@@ -808,13 +894,17 @@ function shypdr_is_mu_loader_active() {
 /**
  * Why the MU-loader does not filter on this site although it is in place.
  *
- * @return string 'constant' (SHYPDR_DISABLE), 'multisite', or ''
+ * @return string 'constant' (SHYPDR_DISABLE), 'multisite', 'outdated' (it cannot read the
+ *                data of this version) or ''
  */
 function shypdr_get_filtering_blocker() {
     if (defined('SHYPDR_DISABLE') && SHYPDR_DISABLE) {
         return 'constant';
     }
-    return is_multisite() ? 'multisite' : '';
+    if (is_multisite() && !(defined('SHYPDR_MULTISITE') && SHYPDR_MULTISITE)) {
+        return 'multisite';
+    }
+    return shypdr_is_mu_loader_running() && !shypdr_can_mu_loader_read_payload() ? 'outdated' : '';
 }
 
 /**
@@ -908,107 +998,87 @@ add_action('admin_init', 'shypdr_maybe_expire_runtime_logging');
 // Deactivation hook - Cleanup
 register_deactivation_hook(__FILE__, 'shypdr_deactivation_handler');
 
-function shypdr_deactivation_handler() {
-    // Unschedule any pending deferred scans so they don't fire against a
-    // deactivated plugin.
-    wp_clear_scheduled_hook('shypdr_deferred_initial_scan');
-    wp_clear_scheduled_hook('shypdr_deferred_rebuild');
-    wp_clear_scheduled_hook('shypdr_rebuild_sitewide');
-    wp_clear_scheduled_hook('shypdr_refresh_sitewide');
-    wp_clear_scheduled_hook('shypdr_continue_index');
-    wp_clear_scheduled_hook('shypdr_periodic_rebuild');
-    delete_option('shypdr_index_build');
-    delete_option('shypdr_rebuild_lock');
+/**
+ * @param bool $network_wide Whether the whole network deactivates the plugin.
+ */
+function shypdr_deactivation_handler($network_wide = false) {
+    shypdr_stop_site();
 
     // Clear all caches on deactivation
-    if (class_exists('SHYPDR_Detection_Cache')) {
-        SHYPDR_Detection_Cache::clear_all_caches();
-    }
-
-    // Clear transients
+    SHYPDR_Detection_Cache::clear_all_caches();
     delete_transient('shypdr_logs');
-    delete_transient('shypdr_activation_notice');
 
     // Tear down the MU-loader so a deactivated Hyperdrive never touches
     // a request. WordPress always loads MU-plugins regardless of plugin
     // activation state, so we have to physically remove the file. It is
     // re-installed automatically by shypdr_activation_handler() when the
     // plugin is reactivated.
-    shypdr_uninstall_mu_loader();
-
-    // Belt-and-braces: drop the MU-payload too. If the file deletion
-    // above failed for any reason (read-only mu-plugins dir, etc.) the
-    // MU-loader's safety check at the top of shypdr-mu-loader.php will
-    // see the missing payload and the missing main-plugin entry in
-    // active_plugins and bail without filtering anything.
-    delete_option('shypdr_mu_payload');
+    //
+    // On a network the file serves every site. One that still uses it would be
+    // left without filtering, while a file that stays does no harm: the loader
+    // checks that the plugin is active.
+    if (!is_multisite() || ($network_wide && shypdr_stop_network())) {
+        shypdr_uninstall_mu_loader();
+    }
 
     // Note: user preferences (shypdr_enabled, shypdr_essential_plugins,
     // etc.) are intentionally preserved so a reactivation restores the
     // previous setup. They are only removed on uninstall.
 }
 
-// Uninstall hook
-register_uninstall_hook(__FILE__, 'shypdr_uninstall_handler');
-
-function shypdr_uninstall_handler() {
-    // Remove MU-loader
-    shypdr_uninstall_mu_loader();
-
-    // Clean up all options
-    delete_option('shypdr_enabled');
-    delete_option('shypdr_debug_enabled');
-    delete_option('shypdr_runtime_logging');
-    delete_option('shypdr_runtime_logging_since');
-    delete_option('shypdr_runtime_log_suffix');
-    delete_option('shypdr_essential_plugins');
-    delete_option('shypdr_essential_confirmed');
-    delete_option('shypdr_plugin_analysis');
-    delete_option('shypdr_scan_completed');
-    delete_option('shypdr_needs_setup');
-    delete_option('shypdr_restrictable_plugins');
-    delete_option('shypdr_restriction_rules');
-    delete_option('shypdr_manual_restrictable');
-    delete_option('shypdr_manual_unrestricted');
-    delete_option('shypdr_version');
-    delete_option('shypdr_url_requirements');
-    delete_option('shypdr_dependency_map');
-    delete_option('shypdr_circular_dependencies');
-    delete_option('shypdr_mu_payload');
-    delete_option('shypdr_sitewide_plugins');
-    delete_option('shypdr_sitewide_sources');
-    delete_option('shypdr_last_rebuild_at');
-    delete_option('shypdr_data_version');
-    delete_option('shypdr_index_status');
-    delete_option('shypdr_index_build');
-    delete_option('shypdr_uncovered_plugins');
-    delete_option('shypdr_rebuild_lock');
-    delete_transient('shypdr_safety_net_last_attempt');
-    delete_transient('shypdr_safety_net_notice');
-    delete_transient('shypdr_last_manual_rebuild');
-    delete_transient('shypdr_mu_update_attempt');
-
-    // Remove runtime log directory
-    shypdr_delete_runtime_logs();
-    $log_dir = shypdr_get_runtime_log_dir();
-    if ($log_dir !== '') {
-        foreach (['.htaccess', 'index.html', 'index.php', 'web.config'] as $f) {
-            $path = $log_dir . '/' . $f;
-            if (file_exists($path)) {
-                @unlink($path);
-            }
+/**
+ * Cancel what is scheduled on the current site and drop what must not be used after
+ * a reactivation. Without a payload the MU-loader does not filter.
+ */
+function shypdr_stop_site() {
+    foreach (['shypdr_deferred_initial_scan', 'shypdr_deferred_rebuild', 'shypdr_rebuild_sitewide', 'shypdr_refresh_sitewide',
+        'shypdr_continue_index', 'shypdr_periodic_rebuild', 'shypdr_make_rewrite_rules'] as $hook) {
+        if (wp_next_scheduled($hook)) {
+            wp_clear_scheduled_hook($hook);
         }
-        if (is_dir($log_dir)) {
-            @rmdir($log_dir);
+    }
+    delete_option('shypdr_index_build');
+    delete_option('shypdr_rebuild_lock');
+    delete_option('shypdr_mu_payload');
+}
+
+/**
+ * The same for every site of a network that deactivates the plugin, as far as that
+ * is possible within a few seconds. Sites that are not reached keep events nobody
+ * listens to, and data that no longer counts: the network's activation times are part
+ * of what the MU-loader compares.
+ *
+ * @param float $seconds Time to spend.
+ * @return bool True when it is certain that no site uses the plugin any more.
+ */
+function shypdr_stop_network($seconds = 10) {
+    $deadline = microtime(true) + $seconds;
+    $in_use = false;
+
+    foreach (get_networks(['fields' => 'ids', 'number' => 100]) as $network_id) {
+        $active = (array) get_network_option($network_id, 'active_sitewide_plugins', []);
+        if ((int) $network_id !== get_current_network_id() && isset($active[SHYPDR_BASENAME])) {
+            $in_use = true;
         }
     }
 
-    // Clean up transients
-    delete_transient('shypdr_logs');
-
-    // Clean up caches (check if class exists during uninstall)
-    if (class_exists('SHYPDR_Detection_Cache')) {
-        SHYPDR_Detection_Cache::clear_all_caches();
+    for ($offset = 0; ; $offset += 100) {
+        $site_ids = get_sites(['fields' => 'ids', 'number' => 100, 'offset' => $offset]);
+        foreach ($site_ids as $site_id) {
+            if (microtime(true) >= $deadline) {
+                return false;
+            }
+            switch_to_blog($site_id);
+            if (in_array(SHYPDR_BASENAME, (array) get_option('active_plugins', []), true)) {
+                $in_use = true;
+            } elseif (!$in_use) {
+                shypdr_stop_site();
+            }
+            restore_current_blog();
+        }
+        if (count($site_ids) < 100) {
+            return !$in_use;
+        }
     }
 }
 
@@ -1036,7 +1106,9 @@ function shypdr_first_time_setup() {
     // request.
 
     // Ensure MU-loader is present (single file copy — fast).
-    shypdr_install_mu_loader();
+    if (shypdr_can_change_mu_loader()) {
+        shypdr_install_mu_loader();
+    }
 
     // If the deferred cron hasn't fired yet, make sure it's still
     // scheduled. This is a safety net for sites where the activation
@@ -1044,8 +1116,24 @@ function shypdr_first_time_setup() {
     if (!wp_next_scheduled('shypdr_deferred_initial_scan')) {
         wp_schedule_single_event(time() + 30, 'shypdr_deferred_initial_scan');
     }
+}
 
-    set_transient('shypdr_activation_notice', true, 60);
+/**
+ * Button that installs the MU-loader, or who to ask.
+ */
+function shypdr_render_install_button() {
+    if ( ! shypdr_can_change_mu_loader() ) {
+        echo '<p>' . esc_html__( 'Please ask an administrator of the network to install the MU-loader.', 'samybaxy-hyperdrive' ) . '</p>';
+        return;
+    }
+    ?>
+    <p>
+        <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'options-general.php?page=shypdr-settings&shypdr_install_mu=1' ), 'shypdr_install_mu' ) ); ?>"
+           class="button button-primary">
+            <?php esc_html_e( 'Install MU-Loader Now', 'samybaxy-hyperdrive' ); ?>
+        </a>
+    </p>
+    <?php
 }
 
 // Admin notice for MU-loader status
@@ -1066,12 +1154,7 @@ function shypdr_admin_notices() {
         <div class="notice notice-error">
             <p><strong><?php esc_html_e( 'Samybaxy\'s Hyperdrive: MU-Loader Required!', 'samybaxy-hyperdrive' ); ?></strong></p>
             <p><?php esc_html_e( 'Plugin filtering is enabled but the MU-loader is not installed.', 'samybaxy-hyperdrive' ); ?> <strong><?php esc_html_e( 'Without the MU-loader, filtering will NOT work.', 'samybaxy-hyperdrive' ); ?></strong></p>
-            <p>
-                <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'options-general.php?page=shypdr-settings&shypdr_install_mu=1' ), 'shypdr_install_mu' ) ); ?>"
-                   class="button button-primary">
-                    <?php esc_html_e( 'Install MU-Loader Now', 'samybaxy-hyperdrive' ); ?>
-                </a>
-            </p>
+            <?php shypdr_render_install_button(); ?>
         </div>
         <?php
     }
@@ -1140,7 +1223,7 @@ function shypdr_handle_mu_install() {
         wp_die( esc_html__( 'Security check failed', 'samybaxy-hyperdrive' ) );
     }
 
-    if ( ! current_user_can( 'manage_options' ) ) {
+    if ( ! current_user_can( 'manage_options' ) || ! shypdr_can_change_mu_loader() ) {
         wp_die( esc_html__( 'Access denied', 'samybaxy-hyperdrive' ) );
     }
 

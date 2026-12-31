@@ -163,36 +163,4 @@ class SHYPDR_Detection_Cache {
         self::clear_url_cache();
         self::clear_all_content_cache();
     }
-
-    /**
-     * Get cache statistics
-     *
-     * @return array Cache stats
-     */
-    public static function get_cache_stats() {
-        global $wpdb;
-
-        // Count URL cache entries
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Statistics query, no WP function available for counting transients
-        $url_cache_count = $wpdb->get_var(
-            "SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name LIKE '_transient_shypdr_url_%'"
-        );
-
-        // Count content cache entries
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Statistics query, no WP function available for counting postmeta
-        $content_cache_count = $wpdb->get_var(
-            "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key = '_shypdr_required_plugins'"
-        );
-
-        // Calculate approximate cache size
-        $cache_size = ($url_cache_count * 500) + ($content_cache_count * 300); // Bytes estimate
-
-        return [
-            'url_cache_entries' => (int) $url_cache_count,
-            'content_cache_entries' => (int) $content_cache_count,
-            'total_entries' => (int) ($url_cache_count + $content_cache_count),
-            'estimated_size_kb' => round($cache_size / 1024, 2),
-            'using_object_cache' => wp_using_ext_object_cache()
-        ];
-    }
 }

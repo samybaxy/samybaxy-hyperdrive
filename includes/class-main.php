@@ -1,6 +1,6 @@
 <?php
 /**
- * Main plugin class for Samybaxy's Hyperdrive
+ * Settings pages of Samybaxy's Hyperdrive
  *
  * @package SamybaxyHyperdrive
  */
@@ -10,227 +10,17 @@ if (!defined('ABSPATH')) {
 }
 
 class SHYPDR_Main {
-    private static $instance = null;
-    private static $enabled = false;
-    private static $dependency_map = [];
-    private static $log_messages = [];
-    private static $essential_plugins_cache = null;
 
     /**
-     * Post types whose content can be part of other posts and of any page. The list
-     * is here because these hooks are added on every request, and the content
-     * analyzer is not loaded then.
-     */
-    const TEMPLATE_TYPES = ['elementor_library', 'jet-theme-core', 'jet-engine', 'jet-popup', 'wp_block', 'wp_template', 'wp_template_part'];
-
-    /**
-     * Post types that menus consist of. They have no effect on the per-page index.
-     */
-    const MENU_TYPES = ['nav_menu_item', 'wp_navigation', 'jet-menu'];
-
-    /**
-     * Initialize the plugin
+     * Add the hooks of the admin pages. SHYPDR_Runtime calls this in wp-admin only;
+     * nothing else may load this class in a visitor's request.
      */
     public static function init() {
-        if (is_null(self::$instance)) {
-            self::$instance = new self();
-            self::$instance->setup();
-        }
-    }
-
-    /**
-     * Setup plugin hooks and components.
-     *
-     * Frontend requests register only the bare minimum (debug widget when
-     * enabled). All admin UI and content-analysis hooks load lazily, and
-     * the dependency map is fetched only when an admin path actually needs
-     * it (via get_dependency_map()).
-     */
-    private function setup() {
-        self::$enabled = (bool) get_option('shypdr_enabled', 0);
-
-        $this->setup_content_hooks();
-
-        if (is_admin()) {
-            $this->setup_admin_hooks();
-            return;
-        }
-
-        $this->setup_frontend_hooks();
-    }
-
-    /**
-     * Register the hooks that keep the per-page index up to date.
-     *
-     * Needed on every request type: block-editor saves arrive over REST,
-     * scheduled posts are published by cron, and WP-CLI is neither. None of
-     * these is is_admin(), and REST_REQUEST is not defined yet at this point.
-     * Nothing here runs, and no heavy class loads, until a post is written.
-     */
-    private function setup_content_hooks() {
-        add_action('save_post', [$this, 'analyze_post_requirements'], 20, 2);
-        // The REST API stores the page template and post meta after save_post.
-        // When nothing changed since then, this second call returns early.
-        add_action('wp_after_insert_post', [$this, 'analyze_post_requirements'], 20, 2);
-        add_action('delete_post', [$this, 'remove_post_requirements'], 10, 1);
-
-        // Template or reusable block change → schedule sitewide-plugins rebuild.
-        // Elementor saves header/footer/general templates as 'elementor_library'
-        // posts whose widget set determines which plugins must load on every
-        // page. Without this hook a freshly-added WooCommerce menu cart in
-        // the header wouldn't propagate to the MU-loader payload.
-        // A changed template also has to reach the pages it is displayed on.
-        foreach (self::TEMPLATE_TYPES as $template_type) {
-            add_action('save_post_' . $template_type, [$this, 'schedule_sitewide_rebuild'], 20, 1);
-        }
-        foreach (self::MENU_TYPES as $menu_type) {
-            add_action('save_post_' . $menu_type, [$this, 'schedule_sitewide_refresh'], 20, 1);
-        }
-        add_action('delete_post', [$this, 'maybe_schedule_sitewide_rebuild_on_delete'], 20, 1);
-
-        // Plugins can be switched outside wp-admin too, with WP-CLI for example
-        add_action('activated_plugin', [$this, 'handle_plugin_activation']);
-        add_action('deactivated_plugin', [$this, 'handle_plugin_deactivation']);
-    }
-
-    /**
-     * Register admin-only hooks. Heavy classes (dependency detector,
-     * plugin scanner, content analyzer) only autoload from here.
-     */
-    private function setup_admin_hooks() {
-        add_action('admin_menu', [$this, 'register_admin_menu']);
-        add_action('admin_init', [$this, 'register_settings']);
-        add_action('admin_init', [$this, 'handle_clear_logs_request']);
-        add_action('admin_enqueue_scripts', [$this, 'enqueue_admin_assets']);
-    }
-
-    /**
-     * Register frontend hooks. Public visitors get only the debug widget
-     * (when explicitly enabled).
-     */
-    private function setup_frontend_hooks() {
-        if (get_option('shypdr_debug_enabled', false)) {
-            add_action('wp_footer', [$this, 'render_debug_widget']);
-            add_action('wp_enqueue_scripts', [$this, 'enqueue_debug_assets']);
-        }
-
-        // Runtime logging — opt-in only; default OFF so frontend never
-        // writes transients on cache-miss requests. See Phase 1.3.
-        if (get_option('shypdr_runtime_logging', false) && shypdr_is_mu_loader_active()) {
-            add_action('wp_loaded', [$this, 'log_mu_filter_results']);
-        }
-
-
-    }
-
-    /**
-     * Lazy dependency-map accessor for admin code paths.
-     */
-    private static function get_dependency_map() {
-        if (empty(self::$dependency_map)) {
-            self::$dependency_map = SHYPDR_Dependency_Detector::get_dependency_map();
-        }
-        return self::$dependency_map;
-    }
-
-    /**
-     * Log MU-loader filter results to a rotated file.
-     *
-     * Opt-in only (shypdr_runtime_logging option). Writes are appended to
-     * a JSON-lines file under wp-content/uploads/shypdr-logs/. This avoids
-     * the DB write that the previous transient-based log incurred on ~10%
-     * of frontend requests.
-     */
-    public function log_mu_filter_results() {
-        $data = shypdr_get_mu_filter_data();
-        if (!$data || !$data['filtered']) {
-            return;
-        }
-
-        if (shypdr_maybe_expire_runtime_logging()) {
-            return;
-        }
-
-        // Sample only 10% of requests
-        if (wp_rand(1, 10) !== 1) {
-            return;
-        }
-
-        $log_file = self::ensure_runtime_log_file();
-        if (!$log_file) {
-            return;
-        }
-
-        // Directional TTFB proxy — PHP wall time from request start to
-        // wp_loaded. Not full TTFB (that includes bytes-out), but enough
-        // to see whether filtering is helping or hurting in aggregate.
-        $elapsed_ms = null;
-        if (isset($_SERVER['REQUEST_TIME_FLOAT'])) {
-            $elapsed_ms = (int) round((microtime(true) - (float) $_SERVER['REQUEST_TIME_FLOAT']) * 1000);
-        }
-
-        $log = [
-            'timestamp' => current_time('mysql'),
-            // Path only. Query strings carry order keys, email addresses and tokens.
-            'url' => isset($_SERVER['REQUEST_URI']) ? explode('?', esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'])), 2)[0] : 'unknown',
-            'needed_plugins' => array_slice($data['needed_plugins'] ?? [], 0, 10),
-            'restricted_plugins' => array_slice($data['restricted_plugins'] ?? [], 0, 10),
-            'plugins_loaded' => count($data['loaded_plugins']),
-            'plugins_filtered' => $data['filtered_count'],
-            'total_plugins' => $data['original_count'],
-            'reduction_percent' => $data['reduction_percent'] . '%',
-            'elapsed_ms' => $elapsed_ms,
-            'mu_loader' => true,
-        ];
-
-        // Naive size-based rotation. error_log type 3 is a fast append; no
-        // lock, no DB round-trip.
-        if (file_exists($log_file) && filesize($log_file) > 100 * 1024) {
-            @rename($log_file, $log_file . '.1');
-        }
-
-        @error_log(wp_json_encode($log) . "\n", 3, $log_file);
-    }
-
-    /**
-     * Create the log directory on demand and lock it down for Apache and IIS.
-     * nginx reads neither file, so what protects the log there is its random
-     * name. Returns the absolute log file path, or '' if the directory can't
-     * be created.
-     */
-    private static function ensure_runtime_log_file() {
-        $log_dir = shypdr_get_runtime_log_dir();
-        if ($log_dir === '' || (!is_dir($log_dir) && !wp_mkdir_p($log_dir))) {
-            return '';
-        }
-
-        $guards = [
-            '.htaccess'  => "Require all denied\n",
-            'index.html' => '',
-            'index.php'  => "<?php\n// Silence is golden.\n",
-            'web.config' => '<?xml version="1.0" encoding="UTF-8"?>' . "\n"
-                . '<configuration><system.webServer><security><requestFiltering><fileExtensions allowUnlisted="false" />'
-                . "</requestFiltering></security></system.webServer></configuration>\n",
-        ];
-        foreach ($guards as $name => $content) {
-            if (!file_exists($log_dir . '/' . $name)) {
-                @file_put_contents($log_dir . '/' . $name, $content);
-            }
-        }
-
-        // Versions up to 6.1.10 wrote full URLs to a file with a fixed name.
-        shypdr_delete_runtime_logs(true);
-
-        $suffix = get_option('shypdr_runtime_log_suffix', '');
-        if (!is_string($suffix) || $suffix === '') {
-            $suffix = wp_generate_password(20, false);
-            // add_option() loses to a parallel request that got here first.
-            if (!add_option('shypdr_runtime_log_suffix', $suffix, '', false)) {
-                $suffix = (string) get_option('shypdr_runtime_log_suffix', $suffix);
-            }
-        }
-
-        return $log_dir . '/runtime-' . $suffix . '.log';
+        $page = new self();
+        add_action('admin_menu', [$page, 'register_admin_menu']);
+        add_action('admin_init', [$page, 'register_settings']);
+        add_action('admin_init', [$page, 'handle_clear_logs_request']);
+        add_action('admin_enqueue_scripts', [$page, 'enqueue_admin_assets']);
     }
 
     /**
@@ -240,14 +30,17 @@ class SHYPDR_Main {
      * @return array Decoded log entries, newest first.
      */
     public static function get_runtime_logs($limit = 20) {
-        $log_file = self::ensure_runtime_log_file();
-        if (!$log_file || !file_exists($log_file)) {
+        $log_file = SHYPDR_Runtime::ensure_runtime_log_file();
+        if (!$log_file) {
             return [];
         }
 
-        $lines = @file($log_file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-        if (!$lines) {
-            return [];
+        // The file is moved to .log.1 when it is full; the entries before that are there
+        $lines = [];
+        foreach ([$log_file, $log_file . '.1'] as $file) {
+            if (count($lines) < $limit && file_exists($file)) {
+                $lines = array_merge(@file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [], $lines);
+            }
         }
 
         $lines = array_slice($lines, -$limit);
@@ -414,185 +207,6 @@ class SHYPDR_Main {
     }
 
     /**
-     * Handle plugin activation/deactivation.
-     *
-     * The heavy work — dependency-map rebuild and restrictable-set scan —
-     * reads dozens of plugin files (~50KB each) and runs regex over them.
-     * On a 150-plugin site that can take 10-30 seconds, which exceeds
-     * PHP-FPM timeout during a plugin-management HTTP request and yields
-     * 502 Bad Gateway.
-     *
-     * We do only the cheap bits inline (cache clears, static reset) and
-     * defer the heavy rebuilds to a single background cron event. The
-     * event is debounced via wp_next_scheduled so bulk activations
-     * (5 plugins toggled at once) coalesce into one rebuild.
-     */
-    public function handle_plugin_activation() {
-        self::handle_plugin_change();
-    }
-
-    public function handle_plugin_deactivation() {
-        self::handle_plugin_change();
-    }
-
-    /**
-     * Shared cleanup + cron schedule for plugin activation/deactivation.
-     */
-    private static function handle_plugin_change() {
-        // Cheap work — clear caches synchronously so the next request
-        // doesn't see stale data.
-        if (class_exists('SHYPDR_Detection_Cache')) {
-            SHYPDR_Detection_Cache::clear_all_caches();
-        }
-        self::$essential_plugins_cache = null;
-        self::$dependency_map = [];
-
-        // The per-page index stays in place until the rebuild replaces it. If it
-        // were deleted here, the next post save would write a near-empty one into
-        // the MU-loader payload and every other page would lose its plugins.
-
-        // Heavy work — schedule the rebuild ~15 seconds out, debounced.
-        if (!wp_next_scheduled('shypdr_deferred_rebuild')) {
-            wp_schedule_single_event(time() + 15, 'shypdr_deferred_rebuild');
-        }
-    }
-
-    /**
-     * Analyze post content and cache plugin requirements
-     *
-     * @param int $post_id Post ID
-     * @param WP_Post $post Post object
-     */
-    public function analyze_post_requirements($post_id, $post) {
-        // Bail on revisions, autosaves, and the autosave flag.
-        if (wp_is_post_revision($post_id) || wp_is_post_autosave($post_id)) {
-            return;
-        }
-        if (defined('DOING_AUTOSAVE') && DOING_AUTOSAVE) {
-            return;
-        }
-
-        // Theme-builder templates feed into the analysis of every other post, so
-        // a changed template invalidates the "nothing changed" markers below.
-        if (in_array($post->post_type, self::TEMPLATE_TYPES, true)) {
-            SHYPDR_Content_Analyzer::flush_templates();
-            delete_post_meta_by_key('_shypdr_analyzed_hash');
-        }
-
-        // Only re-analyze published content.
-        if ($post->post_status !== 'publish') {
-            return;
-        }
-
-        // Skip non-public post types — they never appear on the public
-        // frontend so they don't influence per-URL plugin requirements.
-        // A type that is not registered in this request may well be public.
-        if (get_post_type_object($post->post_type) && !in_array($post->post_type, SHYPDR_Requirements_Cache::get_indexed_post_types(), true)) {
-            return;
-        }
-
-        // Skip the (potentially expensive) re-analysis when nothing it looks at
-        // has changed. This kills the thrash on ACF / meta saves that trigger
-        // save_post without changing the post body. The index check matters
-        // after Clear Caches or an eviction: the marker survives, the entry
-        // does not.
-        $hash = self::get_analysis_hash($post);
-        $table = SHYPDR_Requirements_Cache::get_lookup_table();
-        if (isset($table['id:' . $post_id]) && get_post_meta($post_id, '_shypdr_analyzed_hash', true) === $hash) {
-            return;
-        }
-
-        SHYPDR_Requirements_Cache::update_post_requirements($post_id);
-
-        update_post_meta($post_id, '_shypdr_analyzed_hash', $hash);
-    }
-
-    /**
-     * Hash of everything that decides a post's index entries: its content, the
-     * keys it is stored under, the active plugins that unknown shortcodes and
-     * widgets are matched against, and the plugin version (detection maps).
-     *
-     * @param WP_Post $post Post object
-     * @return string
-     */
-    private static function get_analysis_hash($post) {
-        $elementor_data = get_post_meta($post->ID, '_elementor_data', true);
-        $active = SHYPDR_Content_Analyzer::get_active_plugin_paths();
-        sort($active);
-
-        return md5(serialize([
-            SHYPDR_VERSION,
-            $active,
-            $post->post_type,
-            $post->post_type === 'page' ? get_page_uri($post) : $post->post_name,
-            get_page_template_slug($post->ID),
-            md5($post->post_content),
-            md5(is_string($elementor_data) ? $elementor_data : serialize($elementor_data)),
-        ]));
-    }
-
-    /**
-     * Remove post requirements from cache when post is deleted
-     *
-     * @param int $post_id Post ID
-     */
-    public function remove_post_requirements($post_id) {
-        SHYPDR_Requirements_Cache::remove_post_requirements($post_id);
-    }
-
-    /**
-     * Schedule a debounced site-wide plugins rebuild. Fired whenever a
-     * template or reusable block is saved, since its widget set affects what
-     * must always load on every page.
-     *
-     * Scheduling rather than running inline keeps the editor save fast
-     * (the rebuild scans all elementor_library posts), and natural
-     * debouncing kicks in via wp_next_scheduled.
-     *
-     * @since 6.1.7
-     * @param int $post_id Post ID being saved
-     */
-    public function schedule_sitewide_rebuild($post_id) {
-        if (wp_is_post_revision($post_id) || wp_is_post_autosave($post_id)) {
-            return;
-        }
-        if (defined('DOING_AUTOSAVE') && DOING_AUTOSAVE) {
-            return;
-        }
-        if (!wp_next_scheduled('shypdr_rebuild_sitewide')) {
-            wp_schedule_single_event(time() + 10, 'shypdr_rebuild_sitewide');
-        }
-    }
-
-    /**
-     * The same for a menu item or navigation: only the site-wide list is rebuilt.
-     *
-     * @param int $post_id Post ID being saved
-     */
-    public function schedule_sitewide_refresh($post_id) {
-        if (!wp_is_post_revision($post_id) && !wp_is_post_autosave($post_id) && !wp_next_scheduled('shypdr_refresh_sitewide')) {
-            wp_schedule_single_event(time() + 10, 'shypdr_refresh_sitewide');
-        }
-    }
-
-    /**
-     * Same as schedule_sitewide_rebuild but for delete_post. Only fires
-     * when the deleted post is a template, reusable block or menu item —
-     * avoids unnecessary rebuilds on every post deletion.
-     *
-     * @since 6.1.7
-     * @param int $post_id Post ID being deleted
-     */
-    public function maybe_schedule_sitewide_rebuild_on_delete($post_id) {
-        $post = get_post($post_id);
-        if ($post && in_array($post->post_type, self::TEMPLATE_TYPES, true)) {
-            $this->schedule_sitewide_rebuild($post_id);
-        } elseif ($post && in_array($post->post_type, self::MENU_TYPES, true)) {
-            $this->schedule_sitewide_refresh($post_id);
-        }
-    }
-
-    /**
      * List the restrictable plugins that load on every page, and why.
      */
     private function render_sitewide_plugins() {
@@ -650,6 +264,9 @@ class SHYPDR_Main {
         switch ( $source['type'] ?? '' ) {
             case 'theme':
                 return __( 'Theme settings', 'samybaxy-hyperdrive' );
+            case 'file':
+                /* translators: %s: path of a PHP file */
+                return sprintf( __( 'Theme file: %s', 'samybaxy-hyperdrive' ), $name );
             case 'jet':
                 return __( 'JetThemeCore template assignments', 'samybaxy-hyperdrive' );
             case 'uncovered':
@@ -757,7 +374,9 @@ class SHYPDR_Main {
             'shypdr_url_requirements',
             'shypdr_sitewide_plugins',
             'shypdr_sitewide_sources',
+            'shypdr_menu_links',
             'shypdr_dependency_map',
+            'shypdr_code_mentions',
             'shypdr_circular_dependencies',
             'shypdr_restrictable_plugins',
             'shypdr_restriction_rules',
@@ -767,10 +386,15 @@ class SHYPDR_Main {
             'shypdr_index_status',
             'shypdr_index_build',
             'shypdr_uncovered_plugins',
+            'shypdr_scan_failures',
+            'shypdr_theme_files',
         ];
         foreach ( $cleared as $option ) {
             delete_option( $option );
         }
+        SHYPDR_Scan_Guard::flush();
+        // Without one, the MU-loader looks for six other options on every page view
+        SHYPDR_Mu_Payload::write();
 
         if ( class_exists( 'SHYPDR_Detection_Cache' ) ) {
             SHYPDR_Detection_Cache::clear_all_caches();
@@ -843,7 +467,6 @@ class SHYPDR_Main {
         // Wipe rotated runtime log file (transient log was retired in 6.2).
         shypdr_delete_runtime_logs();
         delete_transient('shypdr_logs'); // Legacy cleanup for pre-6.2 installs
-        self::$log_messages = [];
 
         wp_safe_redirect(add_query_arg('shypdr_logs_cleared', '1', admin_url('options-general.php?page=shypdr-settings')));
         exit;
@@ -990,8 +613,13 @@ class SHYPDR_Main {
                     </p>
                 <?php elseif ( 'multisite' === $blocker ) : ?>
                     <p style="color: #721c24; margin-bottom: 0;">
-                        <?php esc_html_e( 'Multisite networks are not supported yet, so every plugin loads on every page.', 'samybaxy-hyperdrive' ); ?>
+                        <?php esc_html_e( 'This is a multisite network, so every plugin loads on every page. Filtering on networks is new and has to be switched on by adding define( \'SHYPDR_MULTISITE\', true ); to wp-config.php.', 'samybaxy-hyperdrive' ); ?>
                     </p>
+                <?php elseif ( 'outdated' === $blocker ) : ?>
+                    <p style="color: #721c24;">
+                        <?php esc_html_e( 'The MU-loader in the mu-plugins folder is an older version that cannot read the data of this one, so every plugin loads on every page. It is replaced automatically if the folder is writable.', 'samybaxy-hyperdrive' ); ?>
+                    </p>
+                    <?php shypdr_render_install_button(); ?>
                 <?php elseif ( $mu_loader_active ) : ?>
                     <p style="color: #155724; margin-bottom: 0;">
                         <?php esc_html_e( 'The MU-loader is installed and filtering plugins before they load. This is the correct setup for actual performance gains.', 'samybaxy-hyperdrive' ); ?>
@@ -1001,12 +629,7 @@ class SHYPDR_Main {
                         <strong><?php esc_html_e( 'Without the MU-loader, plugin filtering cannot work.', 'samybaxy-hyperdrive' ); ?></strong>
                         <?php esc_html_e( 'Regular plugins load too late to filter out other plugins.', 'samybaxy-hyperdrive' ); ?>
                     </p>
-                    <p>
-                        <a href="<?php echo esc_url( wp_nonce_url( admin_url( 'options-general.php?page=shypdr-settings&shypdr_install_mu=1' ), 'shypdr_install_mu' ) ); ?>"
-                           class="button button-primary">
-                            <?php esc_html_e( 'Install MU-Loader Now', 'samybaxy-hyperdrive' ); ?>
-                        </a>
-                    </p>
+                    <?php shypdr_render_install_button(); ?>
                 <?php endif; ?>
             </div>
 
@@ -1064,7 +687,7 @@ class SHYPDR_Main {
                         printf(
                             /* translators: 1: number of pages cached, 2: cache size in KB */
                             esc_html__( '%1$s pages cached (%2$s KB)', 'samybaxy-hyperdrive' ),
-                            '<strong>' . esc_html( $cache_stats['total_entries'] ) . '</strong>',
+                            '<strong>' . esc_html( $cache_stats['pages'] ) . '</strong>',
                             esc_html( $cache_stats['size_kb'] )
                         );
                         ?>
@@ -1096,6 +719,17 @@ class SHYPDR_Main {
                         );
                         ?>
                     </p>
+                <?php endif; ?>
+                <?php $skipped_posts = SHYPDR_Scan_Guard::get_skipped_posts(); ?>
+                <?php if ( $skipped_posts ) : ?>
+                    <div class="shypdr-skipped-posts" style="color: #d63638;">
+                        <p><?php esc_html_e( 'PHP stopped each time these posts were scanned, most likely because they need more memory than the server allows. Every plugin loads where they are shown. They are scanned again when they are edited or after Clear Caches.', 'samybaxy-hyperdrive' ); ?></p>
+                        <ul style="margin: 5px 0 0 20px; list-style: disc;">
+                            <?php foreach ( $skipped_posts as $post_id => $title ) : ?>
+                                <li><a href="<?php echo esc_url( admin_url( 'post.php?action=edit&post=' . absint( $post_id ) ) ); ?>"><?php echo esc_html( '' !== $title ? $title : '#' . $post_id ); ?></a></li>
+                            <?php endforeach; ?>
+                        </ul>
+                    </div>
                 <?php endif; ?>
                 <?php if ( false !== get_option( SHYPDR_Requirements_Cache::INDEX_BUILD_OPTION, false ) ) : ?>
                     <p><?php esc_html_e( 'A rebuild is in progress in the background. The previous index stays in use until it is complete.', 'samybaxy-hyperdrive' ); ?></p>
@@ -1200,19 +834,19 @@ class SHYPDR_Main {
                         </tr>
                     </thead>
                     <tbody>
-                        <?php foreach (array_reverse(array_slice($logs, -20)) as $log): ?>
+                        <?php foreach ($logs as $log): ?>
                             <tr>
-                                <td><?php echo esc_html($log['timestamp']); ?></td>
+                                <td><?php echo esc_html($log['timestamp'] ?? ''); ?></td>
                                 <td>
                                     <code style="font-size: 11px;">
-                                        <?php echo esc_html(substr($log['url'], 0, 60)); ?>
+                                        <?php echo esc_html(substr($log['url'] ?? '', 0, 60)); ?>
                                     </code>
                                 </td>
-                                <td><strong><?php echo esc_html($log['plugins_loaded']); ?></strong></td>
-                                <td><?php echo esc_html($log['plugins_filtered']); ?></td>
+                                <td><strong><?php echo esc_html($log['plugins_loaded'] ?? ''); ?></strong></td>
+                                <td><?php echo esc_html($log['plugins_filtered'] ?? ''); ?></td>
                                 <td>
                                     <span style="background-color: <?php echo isset($log['mu_loader']) ? '#d4edda' : '#fff3cd'; ?>; padding: 2px 6px; border-radius: 3px;">
-                                        <?php echo esc_html($log['reduction_percent']); ?>
+                                        <?php echo esc_html($log['reduction_percent'] ?? ''); ?>
                                     </span>
                                 </td>
                                 <td>
@@ -1220,7 +854,7 @@ class SHYPDR_Main {
                                         <summary style="cursor: pointer;">
                                             <?php
                                             $restricted_sample = array_slice($log['restricted_plugins'] ?? [], 0, 3);
-                                            echo esc_html('-' . implode(', -', $restricted_sample));
+                                            echo esc_html($restricted_sample ? '-' . implode(', -', $restricted_sample) : '—');
                                             ?>
                                         </summary>
                                         <div style="margin-top: 10px; padding: 10px; background: #f5f5f5; border-radius: 3px;">
@@ -1277,25 +911,13 @@ class SHYPDR_Main {
                         echo '❌ Not Installed';
                     }
                     ?></li>
-                    <li><strong>Total Active Plugins:</strong> <?php echo count(get_option('active_plugins', [])); ?></li>
+                    <li><strong>Total Active Plugins:</strong> <?php echo count(SHYPDR_Active_Plugins::get_paths()); ?></li>
                     <li><strong>Essential Plugins Configured:</strong> <?php echo count(SHYPDR_Plugin_Scanner::get_essential_plugins()); ?></li>
                     <li><strong>Object Cache:</strong> <?php echo wp_using_ext_object_cache() ? '✅ Active (Redis/Memcached)' : '❌ Not Available'; ?></li>
                 </ul>
             </div>
         </div>
         <?php
-    }
-
-    /**
-     * Enqueue debug widget assets
-     */
-    public function enqueue_debug_assets() {
-        if (!current_user_can('manage_options')) {
-            return;
-        }
-
-        wp_enqueue_style('shypdr-debug', SHYPDR_URL . 'assets/css/debug-widget.css', [], SHYPDR_VERSION);
-        wp_enqueue_script('shypdr-debug', SHYPDR_URL . 'assets/js/debug-widget.js', [], SHYPDR_VERSION, true);
     }
 
     /**
@@ -1314,7 +936,6 @@ class SHYPDR_Main {
                 array_map( 'sanitize_text_field', array_filter( $chosen, 'is_string' ) ),
                 array_map( 'strval', array_keys( SHYPDR_Plugin_Scanner::get_restrictable_candidates() ) )
             );
-            SHYPDR_Detection_Cache::clear_all_caches();
 
             echo '<div class="notice notice-success is-dismissible"><p><strong>' . esc_html__( 'Essential plugins updated. The change applies from the next page view.', 'samybaxy-hyperdrive' ) . '</strong></p></div>';
         }
@@ -1323,7 +944,6 @@ class SHYPDR_Main {
         if ( isset( $_POST['shypdr_rescan'] ) && check_admin_referer( 'shypdr_rescan_plugins', 'shypdr_rescan_nonce' ) ) {
             SHYPDR_Dependency_Detector::rebuild_dependency_map();
             SHYPDR_Plugin_Scanner::rebuild_restrictable_data();
-            SHYPDR_Detection_Cache::clear_all_caches();
 
             echo '<div class="notice notice-success is-dismissible"><p><strong>' . esc_html__( 'Plugin scan completed. Your choices below were kept.', 'samybaxy-hyperdrive' ) . '</strong></p></div>';
         }
@@ -1341,8 +961,8 @@ class SHYPDR_Main {
         }
 
         $names = [];
-        foreach ( (array) get_option( 'active_plugins', [] ) as $plugin_path ) {
-            $slug = explode( '/', $plugin_path )[0];
+        foreach ( SHYPDR_Active_Plugins::get_paths() as $plugin_path ) {
+            $slug = SHYPDR_Active_Plugins::get_slug( $plugin_path );
             if ( isset( $candidates[ $slug ] ) && file_exists( WP_PLUGIN_DIR . '/' . $plugin_path ) ) {
                 $names[ $slug ] = get_plugin_data( WP_PLUGIN_DIR . '/' . $plugin_path, false, false )['Name'];
             }
@@ -1400,7 +1020,7 @@ class SHYPDR_Main {
                             /* translators: 1: number of plugins that can be restricted, 2: number of active plugins */
                             esc_html__( '%1$d of %2$d active plugins can currently be restricted.', 'samybaxy-hyperdrive' ),
                             count( $restrictable ),
-                            count( (array) get_option( 'active_plugins', [] ) )
+                            count( SHYPDR_Active_Plugins::get_paths() )
                         );
                         ?>
                     </p>
@@ -1483,87 +1103,6 @@ class SHYPDR_Main {
             default:
                 return __( 'Added by the shypdr_manual_restrictable option', 'samybaxy-hyperdrive' );
         }
-    }
-
-    /**
-     * Render floating debug widget
-     */
-    public function render_debug_widget() {
-        if (!current_user_can('manage_options')) {
-            return;
-        }
-
-        $mu_data = shypdr_get_mu_filter_data();
-        $mu_loader_active = shypdr_is_mu_loader_active();
-
-        ?>
-        <div id="shypdr-debug-widget" class="shypdr-debug-widget">
-            <div class="shypdr-debug-toggle">
-                <span class="shypdr-debug-title">⚡ Hyperdrive</span>
-            </div>
-            <div class="shypdr-debug-content">
-                <?php if ($mu_loader_active && $mu_data): ?>
-                    <div class="shypdr-debug-stat" style="background: #d4edda; padding: 5px; border-radius: 3px; margin-bottom: 10px;">
-                        <strong>✅ MU-Loader Active</strong>
-                    </div>
-                    <div class="shypdr-debug-stat">
-                        <strong>Total Plugins:</strong> <?php echo esc_html($mu_data['original_count']); ?>
-                    </div>
-                    <div class="shypdr-debug-stat">
-                        <strong>Loaded:</strong> <?php echo esc_html(count($mu_data['loaded_plugins'])); ?>
-                    </div>
-                    <div class="shypdr-debug-stat">
-                        <strong>Filtered:</strong> <?php echo esc_html($mu_data['filtered_count']); ?>
-                    </div>
-                    <div class="shypdr-debug-stat highlight">
-                        <strong>Reduction:</strong> <?php echo esc_html($mu_data['reduction_percent']); ?>%
-                    </div>
-                    <hr>
-                    <div class="shypdr-debug-section">
-                        <strong class="shypdr-section-title">
-                            ✓ Loaded Plugins (<?php echo esc_html(count($mu_data['loaded_plugins'])); ?>)
-                        </strong>
-                        <div class="shypdr-plugin-list-scrollable">
-                            <ul>
-                                <?php foreach ($mu_data['loaded_plugins'] as $plugin): ?>
-                                    <li><span class="shypdr-plugin-bullet">•</span> <?php echo esc_html($plugin); ?></li>
-                                <?php endforeach; ?>
-                            </ul>
-                        </div>
-                    </div>
-                    <hr>
-                    <div class="shypdr-debug-section">
-                        <strong class="shypdr-section-title shypdr-collapsible" onclick="this.parentElement.classList.toggle('expanded')">
-                            ⊖ Filtered Out (<?php echo esc_html($mu_data['filtered_count']); ?>)
-                        </strong>
-                        <div class="shypdr-plugin-list-scrollable shypdr-collapsible-content">
-                            <ul>
-                                <?php
-                                $all_plugins = !empty($mu_data['original_plugins']) ? $mu_data['original_plugins'] : [];
-                                $loaded_plugins = $mu_data['loaded_plugins'];
-
-                                foreach ($all_plugins as $plugin_path):
-                                    if (!in_array($plugin_path, $loaded_plugins, true)):
-                                ?>
-                                    <li><span class="shypdr-plugin-bullet">•</span> <?php echo esc_html($plugin_path); ?></li>
-                                <?php
-                                    endif;
-                                endforeach;
-                                ?>
-                            </ul>
-                        </div>
-                    </div>
-                <?php else: ?>
-                    <div class="shypdr-debug-stat" style="background: #f8d7da; padding: 5px; border-radius: 3px; margin-bottom: 10px;">
-                        <strong>⚠️ MU-Loader Not Active</strong>
-                    </div>
-                    <p style="color: #721c24; font-size: 12px;">
-                        Plugin filtering is not working. Install the MU-Loader from Settings → Samybaxy's Hyperdrive.
-                    </p>
-                <?php endif; ?>
-            </div>
-        </div>
-        <?php
     }
 
     /**
@@ -1848,7 +1387,13 @@ class SHYPDR_Main {
                         </button>
                     </form>
                     <span style="margin-left: 15px; color: #666; font-size: 13px;">
-                        <?php esc_html_e( 'Aggregates above are computed from the last 2000 logged samples.', 'samybaxy-hyperdrive' ); ?>
+                        <?php
+                        printf(
+                            /* translators: %s: number of log entries */
+                            esc_html__( 'Computed from %s logged samples. The log keeps the newest entries only: at most 2000 are read, from the current file and the one before it (about 100 KB each).', 'samybaxy-hyperdrive' ),
+                            esc_html( number_format_i18n( $overall['samples'] ) )
+                        );
+                        ?>
                     </span>
                 </div>
 

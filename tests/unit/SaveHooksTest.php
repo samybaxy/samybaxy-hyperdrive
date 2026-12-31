@@ -27,14 +27,16 @@ final class SaveHooksTest extends UnitTestCase {
 
     public function test_b10_hooks_are_registered_once_in_the_admin() {
         $this->boot();
-        $this->assertSame(['analyze_post_requirements'], hooked('save_post'));
-        $this->assertCount(2, hooked('delete_post'));
+        $this->assertSame(['analyze_post_requirements', 'handle_post_change'], hooked('save_post'));
+        $this->assertCount(3, hooked('delete_post'));
     }
 
     public function test_b10_block_editor_save_is_indexed() {
         $this->boot(['woocommerce/woocommerce.php'], false);
+        $GLOBALS['OPT']['shypdr_enabled'] = 1;
+        shypdr_run_full_rebuild(true);
         $this->save(mkpost(1, 'page', 'offers', '<!-- wp:woocommerce/cart /-->'));
-        $this->assertSame(['woocommerce'], $GLOBALS['OPT']['shypdr_mu_payload']['lookup']['offers']);
+        $this->assertSame(['woocommerce'], $this->written()['needs']['offers']);
     }
 
     public function test_b10_template_set_after_save_post_by_the_rest_api_is_seen() {

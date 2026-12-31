@@ -54,9 +54,25 @@ final class MuLoaderInstallTest extends UnitTestCase {
     public function test_b16_matching_version_does_nothing() {
         preg_match("/define\('SHYPDR_VERSION', '([^']+)'\)/", file_get_contents(SHYPDR_TESTS_PLUGIN_ROOT . '/samybaxy-hyperdrive.php'), $m);
         define('SHYPDR_MU_LOADER_VERSION', $m[1]);
+        define('SHYPDR_MU_LOADER_PAYLOAD', 3);
         $this->boot([], false);
         $this->assertFileDoesNotExist($this->file());
         $this->assertSame([], $GLOBALS['TRANSIENT']);
+        $this->assertSame('', shypdr_get_filtering_blocker());
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_p03_loader_of_the_same_version_that_cannot_read_the_payload_is_replaced() {
+        preg_match("/define\('SHYPDR_VERSION', '([^']+)'\)/", file_get_contents(SHYPDR_TESTS_PLUGIN_ROOT . '/samybaxy-hyperdrive.php'), $m);
+        define('SHYPDR_MU_LOADER_ACTIVE', true);
+        define('SHYPDR_MU_LOADER_VERSION', $m[1]);
+        $this->boot([], false);
+        $this->assertFileExists($this->file());
+        $this->assertSame('outdated', shypdr_get_filtering_blocker());
+        ob_start();
+        (new SHYPDR_Main())->render_settings_page();
+        $this->assertStringContainsString('cannot read the data of this one', ob_get_clean());
     }
 
     public function test_b16_install_replaces_the_file_in_one_step() {
@@ -122,7 +138,7 @@ final class MuLoaderInstallTest extends UnitTestCase {
         $GLOBALS['MULTISITE'] = true;
         $html = $this->settingsPage();
         $this->assertStringNotContainsString('Real Filtering Enabled', $html);
-        $this->assertStringContainsString('Multisite networks are not supported yet', $html);
+        $this->assertStringContainsString('SHYPDR_MULTISITE', $html);
     }
 
     #[RunInSeparateProcess]

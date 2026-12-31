@@ -36,19 +36,19 @@ This isn't just another caching plugin or image optimizer. This is fundamentally
 ## What's Implemented
 
 ### Core System
-- **Main Plugin Class** (`includes/class-main.php`):
-  - Plugin initialization and setup
-  - Dependency map for 50+ popular WordPress plugins
-  - Recursive dependency resolution algorithm
-  - Safety mechanisms and fallback logic
+- **MU-loader** (`mu-loader/shypdr-mu-loader.php`): decides, before WordPress loads plugins, which ones a request does not need
+- **Payload** (`includes/class-mu-payload.php`): the one autoloaded option the MU-loader works with
+- **Index** (`includes/class-requirements-cache.php`): what each page needs, updated when a post is saved
+- **Dependency detector**: what has to be loaded together
 
 ### Detection System
 The plugin automatically detects which plugins are needed via:
 
 1. **URL-based detection**: Recognizes WooCommerce, courses, membership, blog pages
 2. **Content analysis**: Scans post content for shortcodes and Elementor markers
-3. **User role detection**: Loads extra plugins for logged-in users, affiliates, members
-4. **Smart defaults**: Always loads core plugins like JetEngine, Elementor
+3. **Site-wide content**: Headers, footers, popups, widgets, menus and theme files that can appear on any page
+4. **Request signals**: Add-to-cart, download and referral links, and visitors with items in their cart
+5. **Smart defaults**: Only large, known plugins and their add-ons can be left out; everything else always loads
 
 ### Plugin Ecosystems Supported
 - **JetEngine**: jet-engine, jet-menu, jet-blocks, jet-elements, jet-tabs, jet-popup, jet-woo-builder, crocoblock-wizard, and 10+ modules
@@ -64,12 +64,12 @@ The plugin automatically detects which plugins are needed via:
 - Never filters AJAX requests
 - Never filters REST API requests
 - Never filters WP-CRON requests
-- Validates plugin existence before loading
+- Never filters sitemaps, feeds, previews and page-builder editors
 - Maintains WordPress native plugin load order
-- Falls back to loading all plugins if anything breaks
+- Loads all plugins whenever the filter is unsure or fails
 - **Security:** Debug widget only visible to admins
 - **Security:** Plugin info hidden from frontend users and visitors
-- **Clean:** No error logging or debug output
+- **Clean:** Nothing is logged unless you turn on Runtime Logging
 
 ### Admin Interface
 Settings page at **Settings → Samybaxy's Hyperdrive** with:
@@ -86,26 +86,17 @@ Floating widget that appears on frontend when enabled:
 - Shows plugins loaded this page
 - Shows plugins filtered out
 - Shows reduction percentage
-- Lists essential detected plugins
-- Shows sample of filtered out plugins
+- Lists the loaded and the filtered out plugins
 - Fully interactive with expand/collapse
 - Responsive design (works on mobile)
 
 ## Key Features
 
-### Jet Menu Bug Fix
-**Problem**: Plugin was breaking Jet Menu navigation on activation.
-**Solution**: The plugin now:
-1. Always ensures `jet-engine` is loaded as a core dependency
-2. Automatically includes `jet-menu` whenever `jet-engine` is detected
-3. Uses proper WordPress hooks (`plugins_loaded`) instead of early initialization
-4. Never filters plugins during admin area (where Jet Menu is configured)
-
 ### Performance Optimization
 - **Expected reduction**: 85-90% fewer plugins loading on most pages
 - **Speed improvement**: 65-75% faster page loads
 - **Memory savings**: 40-60% less memory usage
-- **Filter overhead**: < 2.5ms per request
+- **Filter overhead**: well below 1 ms per request with OPcache (`php tests/tools/payload-bench.php`)
 
 ### Zero Configuration
 Works automatically with no setup needed. Just enable and it starts optimizing.
@@ -115,13 +106,20 @@ Works automatically with no setup needed. Just enable and it starts optimizing.
 ```
 samybaxy-hyperdrive/
 ├── samybaxy-hyperdrive.php   Main plugin file (entry point)
+├── uninstall.php             Removes all stored data
 ├── includes/
-│   ├── class-main.php           Core plugin logic
-│   ├── class-plugin-scanner.php Intelligent plugin analysis
+│   ├── class-runtime.php        Hooks needed on every request, log, debug widget
+│   ├── class-main.php           Settings pages (wp-admin only)
+│   ├── class-mu-payload.php     Data for the MU-loader
+│   ├── class-requirements-cache.php Index of what each page needs
+│   ├── class-content-analyzer.php Content, templates, widgets and menus
+│   ├── class-theme-files.php    What the theme's PHP files print
+│   ├── class-menu-links.php     Menu links to content of unloaded plugins
+│   ├── class-scan-guard.php     Posts that are too large to scan
+│   ├── class-plugin-scanner.php Which plugins can be left out, and address rules
 │   ├── class-dependency-detector.php Auto dependency detection
-│   ├── class-content-analyzer.php Content scanning
-│   ├── class-detection-cache.php Detection caching
-│   └── class-requirements-cache.php URL requirements cache
+│   ├── class-active-plugins.php Active plugins and their slugs
+│   └── class-detection-cache.php Old cached data
 ├── mu-loader/
 │   └── shypdr-mu-loader.php     MU-plugin for early filtering
 ├── assets/
@@ -144,8 +142,8 @@ User visits: /shop/products/
 ```
 URL detection: /shop/ → needs WooCommerce
 Content analysis: find [product] shortcode
-User detection: is user logged in?
-Result: ['woocommerce', 'restrict-content-pro']
+Request signals: items in the cart, a referral link?
+Result: ['woocommerce']
 ```
 
 ### 3. Recursive dependency resolution
@@ -157,17 +155,8 @@ Load woocommerce
     - woocommerce-subscriptions ✓
     - jet-woo-builder ✓
 
-Load jet-woo-builder
-  → depends on: jet-engine, woocommerce
-  → other plugins depend on jet-woo-builder: none yet
-
-Load jet-engine
-  → depends on nothing (core)
-  → other plugins depend on jet-engine:
-    - jet-menu ✓
-    - jet-blocks ✓
-    - jet-theme-core ✓
-    ... and more
+JetEngine, Elementor and everything else that is not a
+restrictable plugin load on every page anyway.
 ```
 
 ### 4. WordPress loads the filtered plugin list
@@ -196,19 +185,19 @@ Result: 65-75% faster!
 - Check if cookies/tracking are blocked
 
 **Too few plugins loading?**
-- Check the "Recent Performance Logs" in settings
-- See which plugins were detected as essential
-- The system falls back to all plugins if < 3 are detected
+- Set the missing plugin to "Never restrict" on the Essential Plugins tab
+- With Runtime Logging on, "Recent Performance Logs" shows what was left out
+- All plugins load if fewer than 3 would remain
 
 **Menu broken?**
 - Go to Settings → Samybaxy's Hyperdrive
 - Uncheck "Enable Plugin Filtering"
 - Save
 - This disables filtering while you investigate
+- Without access to wp-admin: `define( 'SHYPDR_DISABLE', true );` in `wp-config.php`
 
 **Form not submitting?**
-- Check if form plugin was detected (look in debug logs)
-- May need to add manual detection rules
+- Set the form plugin to "Never restrict" on the Essential Plugins tab
 
 ## Performance Statistics
 
@@ -228,7 +217,13 @@ Stored in WordPress options:
 - `shypdr_debug_enabled` (bool): Enable/disable debug widget
 - `shypdr_essential_plugins` (array): User-customized essential plugins
 - `shypdr_dependency_map` (array): Auto-detected plugin dependencies
-- `shypdr_logs` (transient): Performance logs (expires hourly)
+- `shypdr_runtime_logging` (bool): Log a sample of requests to a file in the uploads folder
+- `shypdr_mu_payload` (array): Data for the MU-loader, the only large option that is autoloaded
+
+Constants for `wp-config.php`:
+- `SHYPDR_DISABLE` (bool): Load every plugin on every page
+- `SHYPDR_BYPASS_QUERY_KEYS` (comma-separated string or array): Query parameters that load every plugin
+- `SHYPDR_MULTISITE` (bool): Filter on a multisite network
 
 ## Plugin Dependencies and Hooks
 
@@ -253,31 +248,49 @@ Generally safe because:
 
 ## Extending the Plugin
 
-### Adding New Plugins to Dependency Map
-Edit `/includes/class-main.php`, in the `load_dependency_map()` method:
+### Adding a dependency
 
 ```php
-'your-plugin-slug' => [
-    'depends_on' => ['parent-plugin'],
-    'plugins_depending' => ['child-plugin-1', 'child-plugin-2'],
-],
+add_filter( 'shypdr_dependency_map', function ( $map ) {
+    $map['your-plugin-slug'] = [
+        'depends_on'        => [ 'parent-plugin' ],
+        'plugins_depending' => [],
+    ];
+    return $map;
+} );
 ```
 
-### Adding Custom Detection Rules
-Edit the detection methods in `/includes/class-main.php`:
-- `detect_by_url()` - for URL patterns
-- `detect_by_content()` - for content scanning
-- `detect_by_user_role()` - for role-based detection
+### Adding addresses that need a plugin
+
+A keyword is a whole part of the address: `academy` finds `/academy/x/` and not `/academy-news/`.
+
+```php
+add_filter( 'shypdr_restriction_rules', function ( $rules ) {
+    if ( isset( $rules['learnpress'] ) ) {
+        $rules['learnpress']['keywords'][] = 'academy';
+    }
+    return $rules;
+} );
+```
+
+### Loading a plugin on every page
+
+```php
+add_filter( 'shypdr_sitewide_plugins', function ( $slugs ) {
+    $slugs[] = 'your-plugin-slug';
+    return $slugs;
+} );
+```
+
+Rebuild the data on the settings page after adding a filter.
 
 ## Performance Targets Met
 
 - Plugin reduction: 85-90% on most pages
 - Speed improvement: 65-75%
-- Filter overhead: < 2.5ms
-- Memory overhead: ~70KB
+- Filter overhead: well below 1 ms with OPcache
 - Zero configuration needed
 - Zero broken functionality
-- Jet Menu works perfectly
 
 ## Changelog
 
@@ -398,14 +411,12 @@ GPL v2 or later - Same as WordPress
 
 ## Debugging and Troubleshooting
 
-### Clean Plugin - No Error Logging
-The plugin produces **zero error logging** or debug output. It is completely clean:
-- No logs written to `/wp-content/debug.log`
-- No console.log statements
-- No debugging information exposed
+### Logging
+Nothing is logged by default. "Runtime Logging" on the settings page samples 10% of the filtered requests to a file in
+the uploads folder for up to 7 days: the path of the address without its query string, and the plugins loaded and left out.
 
 ### Performance Data
-All performance metrics are stored and displayed in:
+With Runtime Logging on, performance data is displayed in:
 - **Settings → Samybaxy's Hyperdrive** → "Recent Performance Logs" table
 - Shows: timestamp, URL, plugins loaded, plugins filtered, reduction %
 - Expandable details for each request
@@ -429,14 +440,12 @@ All performance metrics are stored and displayed in:
 **If something breaks:**
 1. Uncheck "Enable Plugin Filtering" in settings
 2. Save and test
-3. Check error log for CRITICAL ERROR entries
-4. Contact support with error log excerpt
+3. If that helps, turn filtering on again and set the plugin that is missing to "Never restrict"
 
 **If reduction % is low:**
 1. Check "Recent Performance Logs"
-2. See which plugins are being detected as "Essential"
-3. May need whitelist adjustment
-4. Review detection methods in `/includes/class-main.php`
+2. See "Loaded on every page" on the settings page: it names what uses each plugin
+3. See the Essential Plugins tab for the plugins that can be left out at all
 
 ## Technical Documentation
 
@@ -445,14 +454,11 @@ For developers and technical users:
 ### Performance & Architecture
 - **Plugin Initialization Flow** - Detailed startup sequence and hook registration
 - **Time Complexity Analysis** - O(1) detection, O(m) filtering breakdown by component
-- **Space Complexity Analysis** - Memory usage (~110KB overhead with caching)
-- **Performance Score: 9.8/10** - Comprehensive performance assessment
 - Full ecosystem documentation and detection methods in source code
 
 ### Quick Technical Summary
 - **Time Complexity:** O(1) detection with cached lookups, O(m) filtering where m = active plugins
-- **Space Complexity:** O(p + d) - ~110KB memory overhead (includes caching)
-- **Filter Speed:** 1.2-2.1ms typical (target < 2.5ms)
+- **Benchmark:** `php tests/tools/payload-bench.php` (500 posts, 60 plugins): 25 KB of data, about 0.2 ms per request with OPcache
 - **Plugin Reduction:** 85-90% on most pages
 - **Speed Improvement:** 65-75% faster page loads
 

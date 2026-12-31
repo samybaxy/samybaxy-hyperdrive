@@ -240,22 +240,6 @@ final class SitewideCoverageTest extends UnitTestCase {
         $this->assertSame(['fluentform'], $this->everywhere());
     }
 
-    #[DataProvider('oldLoaders')]
-    #[RunInSeparateProcess]
-    #[PreserveGlobalState(false)]
-    public function test_archive_templates_load_everywhere_for_a_loader_that_cannot_find_them($version, array $expected) {
-        define('SHYPDR_MU_LOADER_VERSION', $version);
-        $this->site();
-        $GLOBALS['BLOCK_THEME'] = true;
-        $GLOBALS['TAXONOMIES']['product_cat'] = [['product'], 'product-category'];
-        $GLOBALS['BLOCK_FILES']['wp_template']['taxonomy-product_cat'] = '<!-- wp:fluentform/form /-->';
-        $this->assertSame($expected, $this->everywhere());
-    }
-
-    public static function oldLoaders() {
-        return ['6.1.10' => ['6.1.10', ['fluentform']], '6.1.11' => ['6.1.11', []]];
-    }
-
     /* Menus, popups, theme settings ------------------------------------------- */
 
     public function test_navigation_and_menus() {
@@ -265,25 +249,6 @@ final class SitewideCoverageTest extends UnitTestCase {
         $GLOBALS['POSTS'][80]->post_content = 'plain';
         mkpost(81, 'nav_menu_item', 'item', 'Text [fluentform_modal form_id="1"]');
         $this->assertSame(['fluentform'], $this->everywhere());
-    }
-
-    /** Core drops a menu item from the page when its post type or taxonomy is not registered. */
-    #[DataProvider('menuItems')]
-    public function test_menu_item_that_disappears_without_its_plugin($type, $object, array $expected) {
-        $this->site();
-        mkpost(81, 'nav_menu_item', 'item');
-        $GLOBALS['META'][81] = ['_menu_item_type' => $type, '_menu_item_object' => $object, '_menu_item_object_id' => '7'];
-        $this->assertSame($expected, $this->everywhere());
-    }
-
-    public static function menuItems() {
-        return [
-            'product category' => ['taxonomy', 'product_cat', ['woocommerce']],
-            'product'          => ['post_type', 'product', ['woocommerce']],
-            'course archive'   => ['post_type_archive', 'lp_course', ['learnpress']],
-            'page'             => ['post_type', 'page', []],
-            'custom link'      => ['custom', 'custom', []],
-        ];
     }
 
     #[DataProvider('popups')]
@@ -382,7 +347,7 @@ final class SitewideCoverageTest extends UnitTestCase {
         $GLOBALS['CRON'] = [];
         $index = calls('update_option:shypdr_url_requirements');
         do_action('shypdr_refresh_sitewide');
-        $this->assertSame(['woocommerce'], $GLOBALS['OPT']['shypdr_mu_payload']['sitewide']);
+        $this->assertSame(['woocommerce'], $this->written()['always']);
         $this->assertSame($index, calls('update_option:shypdr_url_requirements'));
         $this->assertSame([], $GLOBALS['CRON']);
     }

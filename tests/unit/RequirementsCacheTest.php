@@ -2,8 +2,11 @@
 
 final class RequirementsCacheTest extends UnitTestCase {
 
-    private function written() {
-        return $GLOBALS['OPT']['shypdr_mu_payload'];
+    /** All four that the tests below have pages for. */
+    private function bootShop() {
+        $this->boot(['woocommerce/woocommerce.php', 'contact-form-7/contact-form-7.php', 'fluentform/fluentform.php']);
+        $GLOBALS['OPT']['shypdr_enabled'] = 1;
+        SHYPDR_Plugin_Scanner::rebuild_restrictable_data();
     }
 
     /* B-06 ------------------------------------------------------------------ */
@@ -21,17 +24,17 @@ final class RequirementsCacheTest extends UnitTestCase {
     /* B-07 ------------------------------------------------------------------ */
 
     public function test_b07_static_front_page_is_stored_under_a_reserved_key() {
-        $this->boot();
+        $this->bootShop();
         $GLOBALS['OPT']['show_on_front'] = 'page';
         $GLOBALS['OPT']['page_on_front'] = 7;
         $post = mkpost(7, 'page', 'welcome', '[products]');
         SHYPDR_Requirements_Cache::rebuild_lookup_table();
-        $this->assertSame(['woocommerce'], $this->written()['lookup']['front:']);
-        $this->assertRestrictableLoaded(self::WOO, $this->request('/', ['lookup' => $this->written()['lookup']]));
+        $this->assertSame(['woocommerce'], $this->written()['needs']['front:']);
+        $this->assertContains('woocommerce', $this->request('/', $this->written(), ['options' => ['active_plugins' => $GLOBALS['OPT']['active_plugins']]])['loaded']);
 
         $post->post_content = '[contact-form-7 id="1"]';
         $this->save($post);
-        $this->assertSame(['contact-form-7'], $this->written()['lookup']['front:']);
+        $this->assertSame(['contact-form-7'], $this->written()['needs']['front:']);
     }
 
     public function test_b07_latest_posts_front_page_stores_the_union_of_the_newest_posts() {
@@ -52,16 +55,16 @@ final class RequirementsCacheTest extends UnitTestCase {
     }
 
     public function test_b07_changing_the_front_page_setting_refreshes_the_key() {
-        $this->boot();
+        $this->bootShop();
         mkpost(7, 'page', 'welcome', '[products]');
         mkpost(8, 'page', 'other', '[fluentform id="1"]');
         SHYPDR_Requirements_Cache::rebuild_lookup_table();
         $this->assertSame([], $this->lookup()['front:'] ?? []);
         update_option('show_on_front', 'page');
         update_option('page_on_front', 7);
-        $this->assertSame(['woocommerce'], $this->written()['lookup']['front:']);
+        $this->assertSame(['woocommerce'], $this->written()['needs']['front:']);
         update_option('page_on_front', 8);
-        $this->assertSame(['fluentform'], $this->written()['lookup']['front:']);
+        $this->assertSame(['fluentform'], $this->written()['needs']['front:']);
         $this->assertSame(['woocommerce'], $this->lookup()['welcome']);
     }
 
@@ -76,25 +79,24 @@ final class RequirementsCacheTest extends UnitTestCase {
         }
         $GLOBALS['OPT']['shypdr_url_requirements'] = $table;
         $this->save(mkpost(99, 'page', 'new', '[products]'));
-        $this->assertCount(SHYPDR_Requirements_Cache::LOOKUP_MAX_ENTRIES, $this->written()['lookup']);
-        $this->assertSame(['woocommerce'], $this->written()['lookup']['front:']);
+        $this->assertCount(SHYPDR_Requirements_Cache::LOOKUP_MAX_ENTRIES, $this->lookup());
+        $this->assertSame(['woocommerce'], $this->lookup()['front:']);
     }
 
     /* B-12 ------------------------------------------------------------------ */
 
     public function test_b12_plugin_change_then_one_save_keeps_the_index() {
-        $this->boot();
-        update_option('shypdr_enabled', 1);
+        $this->bootShop();
         for ($i = 1; $i <= 40; $i++) {
             mkpost($i, 'page', "landing-$i", '[products]');
         }
         SHYPDR_Requirements_Cache::rebuild_lookup_table();
-        $before = count($this->written()['lookup']);
-        $this->assertGreaterThanOrEqual(84, $before);
+        $before = count($this->written()['needs']);
+        $this->assertGreaterThanOrEqual(44, $before);
         do_action('activated_plugin', 'x/x.php', false);
         $this->save(mkpost(99, 'post', 'hello-world', 'hi'));
-        $this->assertGreaterThanOrEqual($before, count($this->written()['lookup']));
-        $this->assertSame(['woocommerce'], $this->written()['lookup']['landing-1']);
+        $this->assertGreaterThanOrEqual($before, count($this->written()['needs']));
+        $this->assertSame(['woocommerce'], $this->written()['needs']['landing-1']);
         $this->assertArrayHasKey('shypdr_deferred_rebuild', $GLOBALS['CRON']);
     }
 

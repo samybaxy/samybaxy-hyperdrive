@@ -318,6 +318,48 @@ final class LoaderFindingsTest extends LoaderTestCase {
         $this->assertRestrictableLoaded(self::WOO, $this->request('/archives/123', ['lookup' => ['id:123' => ['woocommerce']]]));
     }
 
+    /* S-04 ------------------------------------------------------------------- */
+
+    #[DataProvider('bypassWordsInValues')]
+    public function test_s04_a_bypass_word_in_a_value_or_part_of_a_key_does_not_switch_filtering_off($uri) {
+        $this->assertRestrictableLoaded([], $this->request($uri));
+    }
+
+    public static function bypassWordsInValues() {
+        return self::named([
+            '/about/?x=/wp-admin', '/about/?redirect_to=/wp-login.php', '/about/?u=/wp-json/wp/v2/posts', '/about/?x=admin-ajax.php', '/about/?x=/wc-api/', '/about/?x=xmlrpc.php',
+            '/about/?x=wp-activate.php', '/about/?x=wp-signup.php', '/about/?x=rest_route=1', '/about/?x=wc-ajax=1', '/about/?x=wc-api=1',
+            '/about/?my-wc-api=1', '/about/?xrest_route=/', '/about/?not-wc-ajax=1', '/about/?x=/wp-sitemap.xml',
+        ]);
+    }
+
+    #[DataProvider('endpointsInEveryForm')]
+    public function test_s04_real_endpoints_still_bypass($uri, $post = []) {
+        $this->assertBypassed($this->request($uri, [], ['post' => $post]));
+    }
+
+    public static function endpointsInEveryForm() {
+        return self::named([
+            '/?rest_route=/', '/index.php?rest_route=%2Fwc%2Fv3', '/shop/?wc-ajax=get_refreshed_fragments', '/?wc-ajax=%%endpoint%%', '/?wc%2Dapi=x', '/?a=1&wc-api=WC_Gateway',
+            '/wp-json', '/wp-json/', '/blog/wp-json/x', '/blog/wp-admin/', '/wp-admin', '/wc-auth/v1/authorize?app_name=x', '/blog/wc-api/x/', '/index.php/wp-json/wp/v2/',
+            '/?elementor-preview=4', '/about/?fl_builder', '/about/?et_fb=1',
+        ]) + ['posted' => ['/', ['wc-api' => 'x']]];
+    }
+
+    /* P-09 ------------------------------------------------------------------- */
+
+    public function test_p09_keyword_is_a_whole_part_of_the_address() {
+        $payload = ['v' => 3, 'slugs' => ['woocommerce', 'learnpress'], 'home' => 'store', 'sets' => [['learnpress']], 'pages' => ['lessons-list' => 0],
+            'rules' => ['woocommerce' => ['keywords' => ['shop', 'product', '%d0%bc', 'a/b']]]];
+        foreach (['/store/shop', '/store/SHOP/', '/store/x/product/y/', '/store/product.html', '/store/%D0%BC/x', '/store/index.php/shop/', '/store/x/a/b/', '/store/ref/1/shop/'] as $uri) {
+            $this->assertContains('woocommerce', $this->request($uri, $payload)['loaded'], $uri);
+        }
+        foreach (['/store/', '/store/shops/', '/store/workshop/', '/store/productivity/', '/store/a/x/b/', '/store/ab/', '/store/?x=/shop/'] as $uri) {
+            $this->assertNotContains('woocommerce', $this->request($uri, $payload)['loaded'], $uri);
+        }
+        $this->assertContains('learnpress', $this->request('/store/lessons-list/', $payload)['loaded']);
+    }
+
     /* Old loader, new payload ------------------------------------------------ */
 
     public function test_6110_loader_reads_a_new_payload_without_errors() {

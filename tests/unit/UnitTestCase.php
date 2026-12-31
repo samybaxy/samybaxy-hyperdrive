@@ -40,6 +40,13 @@ abstract class UnitTestCase extends LoaderTestCase {
         do_action('wp_after_insert_post', $post->ID, $post, true, null);
     }
 
+    /** The payload with its page table written out: 'needs' is part of the address => plugins. */
+    protected function written() {
+        $payload = $GLOBALS['OPT']['shypdr_mu_payload'];
+        $payload['needs'] = array_map(static fn($set) => $payload['sets'][$set], $payload['pages'] ?? []);
+        return $payload + ['slugs' => [], 'always' => [], 'with' => [], 'rules' => []];
+    }
+
     protected function lookup() {
         return $GLOBALS['OPT']['shypdr_url_requirements'] ?? [];
     }

@@ -10,7 +10,7 @@ final class IndexRebuildTest extends UnitTestCase {
     }
 
     private function payload_() {
-        return $GLOBALS['OPT']['shypdr_mu_payload'];
+        return $this->written();
     }
 
     /** What the next request starts with: no static state. */
@@ -91,11 +91,11 @@ final class IndexRebuildTest extends UnitTestCase {
         update_option('shypdr_enabled', 1);
         $this->posts(1, 250, '[products]');
         shypdr_run_full_rebuild(true, 0);
-        $this->assertSame([], $this->payload_()['restrictable']);
+        $this->assertSame([], $this->payload_()['slugs']);
         $this->save(mkpost(999, 'page', 'one-save', '[products]'));
-        $this->assertSame([], $this->payload_()['restrictable'], 'One saved post is not an index');
+        $this->assertSame([], $this->payload_()['slugs'], 'One saved post is not an index');
         $this->finishInBackground();
-        $this->assertSame(['woocommerce'], $this->payload_()['restrictable']);
+        $this->assertSame(['woocommerce'], $this->payload_()['slugs']);
     }
 
     public function test_a_plugin_activated_later_is_restricted_only_once_an_index_knows_it() {
@@ -103,14 +103,14 @@ final class IndexRebuildTest extends UnitTestCase {
         update_option('shypdr_enabled', 1);
         $this->posts(1, 250, '[learnpress_catalogue]');
         shypdr_run_full_rebuild(true);
-        $this->assertSame(['woocommerce'], $this->payload_()['restrictable']);
+        $this->assertSame(['woocommerce'], $this->payload_()['slugs']);
 
         $GLOBALS['OPT']['active_plugins'][] = 'learnpress/learnpress.php';
         $this->nextRequest();
         shypdr_run_full_rebuild(true, 0);
-        $this->assertSame(['woocommerce'], $this->payload_()['restrictable']);
+        $this->assertSame(['woocommerce'], $this->payload_()['slugs']);
         $this->finishInBackground();
-        $this->assertSame(['woocommerce', 'learnpress'], $this->payload_()['restrictable']);
+        $this->assertSame(['woocommerce', 'learnpress'], $this->payload_()['slugs']);
         $this->assertSame(['learnpress'], $this->lookup()['page-1']);
     }
 

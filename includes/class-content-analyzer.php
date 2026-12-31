@@ -374,6 +374,34 @@ class SHYPDR_Content_Analyzer {
     ];
 
     /**
+     * Menu links whose plugin need not be loaded, see SHYPDR_Menu_Links::OPTION.
+     * Filled by get_sitewide_sources().
+     *
+     * @var array
+     */
+    private static $menu_links = [];
+
+    /**
+     * @return array
+     */
+    public static function get_menu_links() {
+        return self::$menu_links;
+    }
+
+    /**
+     * Find the active plugin that registers what a menu item links to.
+     *
+     * @param string $type 'post_type', 'post_type_archive' or 'taxonomy'
+     * @param string $object Post type or taxonomy
+     * @return string Plugin slug, or '' when it is none that can be missing
+     */
+    public static function get_plugin_of_menu_target($type, $object) {
+        $map = ['post_type' => self::$post_type_map, 'post_type_archive' => self::$post_type_map, 'taxonomy' => self::$taxonomy_map][$type] ?? [];
+        $slugs = isset($map[$object]) ? SHYPDR_Dependency_Detector::with_aliases([$map[$object]]) : [];
+        return (string) current(array_intersect($slugs, SHYPDR_Active_Plugins::get_slugs()));
+    }
+
+    /**
      * Beginnings of widget names (id_base) of sidebar widgets
      */
     private static $sidebar_widget_prefixes = [
@@ -388,7 +416,7 @@ class SHYPDR_Content_Analyzer {
     ];
 
     /**
-     * Post types of saved templates. SHYPDR_Main has the hooks for when one changes.
+     * Post types of saved templates. SHYPDR_Runtime has the hooks for when one changes.
      */
     private static $template_types = ['elementor_library', 'jet-theme-core', 'jet-engine', 'jet-popup', 'jet-menu'];
 
@@ -486,6 +514,7 @@ class SHYPDR_Content_Analyzer {
         self::$templates = null;
         self::$template_parts = null;
         self::$documents = [];
+        self::$active_plugins_cache = null;
     }
 
     /**
@@ -515,7 +544,7 @@ class SHYPDR_Content_Analyzer {
      * menus and theme settings.
      *
      * @return array Plugin slug => list of ['type' => ..., 'name' => ..., 'in' =>
-     *               the same for what embeds it, or null]. SHYPDR_Main names the types.
+     *               the same for what embeds it, or null]. SHYPDR_Runtime names the types.
      */
     public static function get_sitewide_sources() {
         $sources = [];
@@ -545,11 +574,6 @@ class SHYPDR_Content_Analyzer {
         // /archives/123/ has none in it.
         $posts_have_slugs = strpos((string) get_option('permalink_structure', ''), '%postname%') !== false;
 
-        // A loader up to 6.1.10 looks up only the last part of the address, so it
-        // cannot tell a product category. It can still be running when the
-        // mu-plugins folder is read-only.
-        $loader_finds_archives = !defined('SHYPDR_MU_LOADER_VERSION') || version_compare(SHYPDR_MU_LOADER_VERSION, '6.1.11', '>=');
-
         $roots = [];
 
         // Parts come first, so that a header is named as such.
@@ -566,7 +590,6 @@ class SHYPDR_Content_Analyzer {
         foreach ($templates as $template_id => $template) {
             $scope = $template['scope'];
             if ($scope['sitewide'] ||
-                (!$loader_finds_archives && ($scope['product_archive'] || $scope['slugs'])) ||
                 ($template['kind'] === 'elementor_library' && in_array($template['type'], ['header', 'footer'], true)) ||
                 (!$posts_have_slugs && ($scope['singular'] || isset($scope['types']['post']) || $scope['taxonomies'] || $scope['posts']))) {
                 $roots[] = $template_id;
@@ -580,7 +603,7 @@ class SHYPDR_Content_Analyzer {
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Rebuild only, source for the cache being built
         $navigations = $wpdb->get_col("SELECT ID FROM {$wpdb->posts} WHERE post_type = 'wp_navigation' AND post_status = 'publish'");
 
-        return array_merge($roots, array_map('intval', $navigations), self::read_menu_items(), ['theme:', 'jet:']);
+        return array_merge($roots, array_map('intval', $navigations), self::read_menu_items(), self::read_theme_files(), ['theme:', 'jet:']);
     }
 
     /**
@@ -617,6 +640,7 @@ class SHYPDR_Content_Analyzer {
 
         $keys = [];
         $last_id = 0;
+        self::$menu_links = [];
         do {
             // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Rebuild only, source for the cache being built; IDs are integers
             $items = $wpdb->get_results(
@@ -659,10 +683,15 @@ class SHYPDR_Content_Analyzer {
                     }
                 }
                 $document = self::read_value($values);
-                if ($type === 'post_type' || $type === 'post_type_archive') {
-                    $document['plugins'][] = self::$post_type_map[$object] ?? '';
-                } elseif ($type === 'taxonomy') {
-                    $document['plugins'][] = self::$taxonomy_map[$object] ?? '';
+                $plugin = self::get_plugin_of_menu_target($type, $object);
+                if ($plugin !== '') {
+                    // The link can be shown without the plugin when its address is stored
+                    $link = count(self::$menu_links) < SHYPDR_Menu_Links::MAX_LINKS ? SHYPDR_Menu_Links::resolve((int) $item['ID'], $plugin) : null;
+                    if ($link) {
+                        self::$menu_links[(int) $item['ID']] = $link;
+                    } else {
+                        $document['plugins'][] = $plugin;
+                    }
                 }
                 $document['plugins'] = self::finish_list($document['plugins']);
 
@@ -674,6 +703,30 @@ class SHYPDR_Content_Analyzer {
             }
         } while (count($items) === 500);
 
+        return $keys;
+    }
+
+    /**
+     * Read what the theme's PHP files print into self::$documents.
+     *
+     * @return array Keys of the files that need something
+     */
+    private static function read_theme_files() {
+        $keys = [];
+        foreach (SHYPDR_Theme_Files::read() as $name => $file) {
+            $base = basename($name, '.php');
+            if (preg_match('/^(?:single|archive|taxonomy)-(.+)$/', $base, $matches) && (isset(self::$post_type_map[$matches[1]]) || isset(self::$taxonomy_map[$matches[1]]))) {
+                continue; // on pages of a plugin, which is loaded there
+            }
+            $document = self::read_value($file['values']);
+            if ($file['cart'] && self::is_plugin_active('woocommerce')) {
+                $document['plugins'][] = 'woocommerce';
+            }
+            if ($document['plugins'] || $document['references']) {
+                self::$documents['file:' . $name] = $document + ['name' => $name];
+                $keys[] = 'file:' . $name;
+            }
+        }
         return $keys;
     }
 
@@ -1109,6 +1162,7 @@ class SHYPDR_Content_Analyzer {
      * - template:<slug>, part:<slug>, pattern:<slug>: block templates and patterns
      * - widget:<id>: a widget in a sidebar
      * - menu:<id>: a menu item, see read_menu_items()
+     * - file:<path>: a PHP file of the theme, see read_theme_files()
      * - theme:, jet: the theme's settings, and JetThemeCore's list of assignments
      *
      * @param int|string   $key Key
@@ -1228,11 +1282,9 @@ class SHYPDR_Content_Analyzer {
             $file = '';
         }
         if ($file) {
-            $folder = explode('/', plugin_basename($file))[0];
-            foreach (self::get_active_plugin_paths() as $plugin_path) {
-                if (strpos($plugin_path, $folder . '/') === 0) {
-                    $plugins[] = $folder;
-                }
+            $folder = SHYPDR_Active_Plugins::get_slug(plugin_basename($file));
+            if (in_array($folder, SHYPDR_Active_Plugins::get_slugs(), true)) {
+                $plugins[] = $folder;
             }
         }
 
@@ -1246,10 +1298,16 @@ class SHYPDR_Content_Analyzer {
      * @return array See get_document()
      */
     private static function scan_document($post) {
+        $post_id = (int) $post->ID;
+        if (SHYPDR_Scan_Guard::is_skipped($post_id)) {
+            return ['plugins' => SHYPDR_Scan_Guard::get_unknown_requirements(), 'references' => []];
+        }
+        $previous = SHYPDR_Scan_Guard::enter($post_id);
+
         $found = self::read_elementor_data($post->ID);
         self::collect_values((string) $post->post_content, '', $found);
 
-        if (isset(self::get_templates()[(int) $post->ID])) {
+        if (isset(self::get_templates()[$post_id])) {
             // What a listing item lists. JetEngine cannot do that without the plugin
             // that registers the post type.
             foreach (['_listing_data', '_elementor_page_settings'] as $name) {
@@ -1258,7 +1316,8 @@ class SHYPDR_Content_Analyzer {
         }
 
         $document = self::to_document($found);
-        $document['references'] = array_diff($document['references'], [(int) $post->ID]);
+        $document['references'] = array_diff($document['references'], [$post_id]);
+        SHYPDR_Scan_Guard::leave($post_id, $previous);
         return $document;
     }
 
@@ -1586,29 +1645,11 @@ class SHYPDR_Content_Analyzer {
     private static $active_plugins_cache = null;
 
     /**
-     * Active plugin paths, including the ones the MU-loader hid from this request.
-     *
-     * Posts can be saved on a filtered front-end request, where the active_plugins
-     * option is shortened. Analyzing against that list would record a page as not
-     * needing a plugin that it does need.
-     *
-     * @return array
-     */
-    public static function get_active_plugin_paths() {
-        $active = (array) get_option('active_plugins', []);
-        $original = $GLOBALS['shypdr_mu_filter_data']['original_plugins'] ?? [];
-        return array_values(array_unique(array_merge($active, (array) $original)));
-    }
-
-    /**
      * @param string $slug Plugin slug
      * @return bool Whether the plugin is active, under any of its folder names
      */
     private static function is_plugin_active($slug) {
-        $active = array_map(function ($path) {
-            return explode('/', $path)[0];
-        }, self::get_active_plugin_paths());
-        return (bool) array_intersect(SHYPDR_Dependency_Detector::with_aliases([$slug]), $active);
+        return (bool) array_intersect(SHYPDR_Dependency_Detector::with_aliases([$slug]), SHYPDR_Active_Plugins::get_slugs());
     }
 
     /**
@@ -1622,8 +1663,7 @@ class SHYPDR_Content_Analyzer {
         // Get active plugins list (cached)
         if (self::$active_plugins_cache === null) {
             $active_plugins_cache = [];
-            foreach (self::get_active_plugin_paths() as $plugin_path) {
-                $slug = explode('/', $plugin_path)[0];
+            foreach (SHYPDR_Active_Plugins::get_slugs() as $slug) {
                 $active_plugins_cache[$slug] = $slug;
                 // Also store variations
                 $active_plugins_cache[str_replace('-', '_', $slug)] = $slug;

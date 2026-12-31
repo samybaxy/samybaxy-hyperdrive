@@ -32,7 +32,7 @@ final class PluginScannerTest extends UnitTestCase {
         shypdr_run_full_rebuild(true);
         $payload = $GLOBALS['OPT']['shypdr_mu_payload'];
         $old = SHYPDR_TESTS_PLUGIN_ROOT . '/tests/fixtures/loader-6.1.10.php';
-        $this->assertRestrictableLoaded(self::WOO, $this->request('/news/', $payload, [], $old));
+        $this->assertFullList($this->request('/news/', $payload, [], $old)); // cannot read it, so it leaves nothing out
         $this->assertRestrictableLoaded(self::WOO, $this->request('/news/', $payload));
         $this->assertRestrictableLoaded(self::WOO, $this->request('/', $payload));
         $this->assertRestrictableLoaded(self::AFFILIATE, $this->request('/about/?partner_id=4', $payload));
@@ -59,9 +59,9 @@ final class PluginScannerTest extends UnitTestCase {
         $GLOBALS['TAXONOMIES'] = ['product_cat' => [['product'], 'warengruppe'], 'course_category' => [['lp_course'], 'kursthema'], 'hidden' => [['lp_course'], '']];
 
         shypdr_run_full_rebuild(true);
-        $payload = $GLOBALS['OPT']['shypdr_mu_payload'];
+        $payload = $this->written();
         $shop = $payload['rules']['woocommerce']['keywords'];
-        foreach (['shop', 'my-account', 'laden', 'laden/alles', 'warenkorb', 'mein-konto', 'warengruppe', 'bestellungen', 'bestellung', rawurlencode('магазин'), strtolower(rawurlencode('магазин'))] as $word) {
+        foreach (['shop', 'my-account', 'laden', 'laden/alles', 'warenkorb', 'mein-konto', 'warengruppe', 'bestellungen', 'bestellung', strtolower(rawurlencode('магазин'))] as $word) {
             $this->assertContains($word, $shop);
         }
         $this->assertNotContains('', $shop);
@@ -77,7 +77,7 @@ final class PluginScannerTest extends UnitTestCase {
         }
         $this->assertContains('learnpress', $this->request('/kursthema/php/', $payload, $options)['loaded']);
         $this->assertNotContains('woocommerce', $this->request('/kursthema/php/', $payload, $options)['loaded']);
-        $this->assertSame(['woocommerce', 'woocommerce-stripe-gateway'], $payload['lookup']['warenkorb']);
+        $this->assertSame(['woocommerce'], $payload['needs']['warenkorb']);
     }
 
     public function test_b08_rules_survive_missing_or_odd_settings() {
@@ -85,7 +85,7 @@ final class PluginScannerTest extends UnitTestCase {
         $GLOBALS['OPT']['woocommerce_permalinks'] = 'garbage';
         $GLOBALS['POST_TYPE_ARGS']['product'] = ['rewrite' => true, 'has_archive' => true];
         $english = SHYPDR_Plugin_Scanner::build_restriction_rules()['woocommerce']['keywords'];
-        $this->assertSame(['shop', 'product', 'products', 'cart', 'checkout', 'my-account', 'order-received', 'order-pay'], $english);
+        $this->assertSame(['shop', 'product', 'products', 'cart', 'checkout', 'my-account', 'order-received', 'order-pay'], array_slice($english, 0, 8));
         $GLOBALS['OPT']['woocommerce_permalinks'] = ['category_base' => '/', 'tag_base' => ['x'], 'product_base' => '%product_cat%'];
         $this->assertSame($english, SHYPDR_Plugin_Scanner::build_restriction_rules()['woocommerce']['keywords']);
     }
@@ -108,7 +108,7 @@ final class PluginScannerTest extends UnitTestCase {
         $this->boot();
         foreach (['http://example.test' => '', 'http://example.test/' => '', 'http://example.test/blog' => 'blog', 'https://example.test/a/b/' => 'a/b'] as $home => $expected) {
             update_option('home', $home);
-            SHYPDR_Requirements_Cache::write_mu_payload();
+            SHYPDR_Mu_Payload::write();
             $this->assertSame($expected, $GLOBALS['OPT']['shypdr_mu_payload']['home']);
         }
     }

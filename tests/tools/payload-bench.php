@@ -1,18 +1,97 @@
 <?php
-// Not part of the suite. Prints the payload size and decode cost behind audit finding P-03: php tests/tools/payload-bench.php
-$restrictable = ['woocommerce', 'jet-woo-builder', 'woocommerce-gateway-stripe', 'woocommerce-subscriptions', 'learnpress', 'fluentform'];
-$sets = [['woocommerce', 'jet-woo-builder', 'elementor', 'jet-engine'], ['elementor', 'jet-engine', 'jet-elements'], ['elementor'], ['learnpress', 'elementor'], ['fluentform', 'elementor', 'jet-engine']];
-$lookup = [];
-for ($i = 1; $i <= 500; $i++) { $slug = 'sample-product-or-page-title-' . $i; $req = $sets[$i % 5]; $lookup[$slug] = $req; $lookup['id:' . (1000 + $i)] = $req; if ($i % 4 === 0) $lookup['path:services/' . $slug] = $req; }
-$dep = []; for ($i = 1; $i <= 60; $i++) $dep["some-plugin-slug-$i"] = ['depends_on' => $i % 3 ? ['elementor'] : ['woocommerce', 'jet-engine'], 'plugins_depending' => ["child-of-$i-a", "child-of-$i-b"], 'source' => 'heuristic'];
-$rules = ['woocommerce' => ['keywords' => ['shop', 'product', 'products', 'cart', 'checkout', 'my-account', 'order-received', 'order-pay'], 'post_types' => ['product', 'shop_order', 'shop_coupon', 'product_variation'], 'shortcodes' => ['woocommerce_cart', 'woocommerce_checkout', 'woocommerce_my_account', 'woocommerce_order_tracking', 'products', 'product', 'product_page', 'product_category', 'product_categories', 'add_to_cart', 'add_to_cart_url', 'shop_messages', 'recent_products', 'sale_products', 'best_selling_products', 'top_rated_products', 'featured_products', 'related_products'], 'logged_in_only' => false]];
-$current = ['v' => 2, 'enabled' => true, 'restrictable' => $restrictable, 'rules' => $rules, 'lookup' => $lookup, 'dep_map' => $dep, 'sitewide' => ['woocommerce']];
-// Slim: only restrictable slugs kept, empty entries dropped, id:/duplicate keys dropped, sets interned, only edges kept.
-$rs = array_flip($restrictable); $setIndex = []; $setList = []; $slimLookup = [];
-foreach ($lookup as $k => $req) { if (strpos($k, 'id:') === 0) continue; $req = array_values(array_filter($req, fn($s) => isset($rs[$s]))); if (!$req) continue; $key = implode(',', $req); if (!isset($setIndex[$key])) { $setIndex[$key] = count($setList); $setList[] = $req; } $slimLookup[$k] = $setIndex[$key]; }
-$slimDep = []; foreach ($dep as $k => $d) { $e = array_values(array_filter($d['depends_on'], fn($s) => isset($rs[$s]))); if ($e) $slimDep[$k] = $e; }
-$slim = ['v' => 3, 'enabled' => true, 'restrictable' => $restrictable, 'rules' => ['woocommerce' => ['keywords' => $rules['woocommerce']['keywords']]], 'sets' => $setList, 'lookup' => $slimLookup, 'dep' => $slimDep, 'sitewide' => ['woocommerce']];
-foreach (['current shape' => $current, 'slimmed shape' => $slim] as $name => $p) {
-    $s = serialize($p); $t = []; for ($i = 0; $i < 300; $i++) { $a = hrtime(true); unserialize($s); $t[] = hrtime(true) - $a; } sort($t);
-    printf("%-14s %7.1f KB autoloaded, lookup keys %4d, unserialize median %.3f ms\n", $name, strlen($s) / 1024, count($p['lookup']), $t[150] / 1e6);
+/**
+ * Not part of the suite. Builds the data for an invented site of 500 posts and 60 plugins with the plugin's own code and
+ * prints what the MU-loader costs with it (P-03), then what the search through the plugin files costs (P-11).
+ *
+ *   php tests/tools/payload-bench.php [another loader]
+ */
+eval('namespace PHPUnit\Framework; class TestCase {}'); // the bootstrap loads the test base classes
+require __DIR__ . '/../bootstrap.php';
+require __DIR__ . '/../fixtures/payload-v2.php';
+shypdr_tests_reset();
+
+if (($argv[1] ?? '') === 'request') { // one request in a process of its own: loader, file with the options
+    $GLOBALS['OPT'] = unserialize(file_get_contents($argv[3]));
+    $_SERVER['REQUEST_URI'] = '/some/page/';
+    $GLOBALS['IS_ADMIN'] = false;
+    $_GET = $_POST = $_COOKIE = [];
+    $start = hrtime(true);
+    require $argv[2];
+    $active = apply_filters('option_active_plugins', $GLOBALS['OPT']['active_plugins']);
+    echo (hrtime(true) - $start) / 1e6, ' ', count($active);
+    exit;
 }
+
+$median = static function (array $numbers) {
+    sort($numbers);
+    return $numbers[intdiv(count($numbers), 2)];
+};
+
+$restrictable = ['woocommerce', 'jet-woo-builder', 'woocommerce-gateway-stripe', 'woocommerce-subscriptions', 'learnpress', 'fluentform'];
+$always = ['samybaxy-hyperdrive', 'elementor', 'jet-engine', 'jet-elements'];
+$sets = [['woocommerce', 'jet-woo-builder', 'elementor', 'jet-engine'], ['elementor', 'jet-engine', 'jet-elements'], ['elementor'], ['learnpress', 'elementor'], ['fluentform', 'elementor', 'jet-engine']];
+$lookup = $map = [];
+for ($i = 1; $i <= 500; $i++) {
+    $slug = "sample-product-or-page-title-$i";
+    $lookup[$slug] = $lookup['id:' . (1000 + $i)] = $sets[$i % 5];
+    if ($i % 4 === 0) {
+        $lookup["path:services/$slug"] = $sets[$i % 5];
+    }
+}
+$slugs = array_merge($always, $restrictable);
+for ($i = 1; $i <= 50; $i++) {
+    $slugs[] = "some-plugin-slug-$i";
+}
+foreach ($slugs as $slug) {
+    $map[$slug] = ['depends_on' => strpos($slug, 'woo') !== false && $slug !== 'woocommerce' ? ['woocommerce'] : ['elementor'], 'plugins_depending' => ["child-of-$slug-a", "child-of-$slug-b"], 'source' => 'heuristic'];
+}
+
+$GLOBALS['OPT']['active_plugins'] = array_map(static fn($slug) => "$slug/$slug.php", $slugs);
+require SHYPDR_TESTS_PLUGIN_ROOT . '/samybaxy-hyperdrive.php';
+$GLOBALS['OPT'] += [
+    'shypdr_enabled'              => 1,
+    'shypdr_restrictable_plugins' => $restrictable,
+    'shypdr_restriction_rules'    => SHYPDR_Plugin_Scanner::build_restriction_rules(),
+    'shypdr_url_requirements'     => $lookup,
+    'shypdr_dependency_map'       => $map,
+    'shypdr_sitewide_plugins'     => ['fluentform'],
+    'shypdr_index_status'         => ['slugs' => $slugs],
+    'shypdr_data_version'         => SHYPDR_Requirements_Cache::DATA_VERSION,
+];
+SHYPDR_Mu_Payload::write();
+
+$file = tempnam(sys_get_temp_dir(), 'shypdr');
+$loaders = ['this loader' => SHYPDR_TESTS_PLUGIN_ROOT . '/mu-loader/shypdr-mu-loader.php'] + (isset($argv[1]) ? ['other loader' => $argv[1]] : []);
+foreach (['format 2' => shypdr_tests_payload_v2(), 'format 3' => $GLOBALS['OPT']['shypdr_mu_payload']] as $name => $payload) {
+    $text = serialize($payload);
+    $times = [];
+    for ($i = 0; $i < 300; $i++) {
+        $start = hrtime(true);
+        unserialize($text);
+        $times[] = (hrtime(true) - $start) / 1e6;
+    }
+    printf("%s: %.1f KB autoloaded, decoded in %.3f ms\n", $name, strlen($text) / 1024, $median($times));
+    file_put_contents($file, serialize(['shypdr_mu_payload' => $payload] + array_intersect_key($GLOBALS['OPT'], ['active_plugins' => 1, 'permalink_structure' => 1])));
+    foreach ($loaders as $label => $loader) {
+        $times = [];
+        for ($i = 0; $i < 21; $i++) {
+            [$times[], $count] = explode(' ', shell_exec(implode(' ', array_map('escapeshellarg', [PHP_BINARY, '-n', __FILE__, 'request', $loader, $file]))));
+        }
+        printf("    %s: %.2f ms per request without OPcache, %d of %d plugins loaded\n", $label, $median($times), $count, count($slugs));
+    }
+}
+unlink($file);
+
+// 60 main files of 50 KB
+mkdir(SHYPDR_TESTS_TMP, 0777, true);
+$source = "<?php\n" . str_repeat("function some_helper_name(\$value) { return class_exists('Another_Class') ? strtoupper(\$value) : \$value; }\n", 480);
+$times = [];
+for ($i = 0; $i < 60; $i++) {
+    file_put_contents(SHYPDR_TESTS_TMP . "/$i.php", $source . "// $i");
+}
+$search = new ReflectionMethod('SHYPDR_Dependency_Detector', 'analyze_code_dependencies');
+$start = hrtime(true);
+for ($i = 0; $i < 60; $i++) {
+    $search->invoke(null, SHYPDR_TESTS_TMP . "/$i.php");
+}
+printf("searching 60 plugin files of %d KB: %.0f ms, done again only for files that changed\n", strlen($source) / 1024, (hrtime(true) - $start) / 1e6);

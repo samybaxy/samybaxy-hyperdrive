@@ -74,7 +74,7 @@ class SHYPDR_Plugin_Scanner {
      */
     private static function analyze_plugin($plugin_path) {
         $plugin_file = WP_PLUGIN_DIR . '/' . $plugin_path;
-        $slug = self::get_plugin_slug($plugin_path);
+        $slug = SHYPDR_Active_Plugins::get_slug($plugin_path);
 
         // Check if plugin file exists before analyzing
         if (!file_exists($plugin_file)) {
@@ -290,17 +290,6 @@ class SHYPDR_Plugin_Scanner {
     }
 
     /**
-     * Extract plugin slug from path
-     *
-     * @param string $plugin_path e.g., "elementor/elementor.php"
-     * @return string e.g., "elementor"
-     */
-    private static function get_plugin_slug($plugin_path) {
-        $parts = explode('/', $plugin_path);
-        return $parts[0] ?? '';
-    }
-
-    /**
      * Plugins the user chose to load on every page ("never restrict").
      *
      * Up to 6.1.11 the "Rescan" button filled the same option by itself with every
@@ -334,8 +323,8 @@ class SHYPDR_Plugin_Scanner {
         }
 
         $unconfirmed = [];
-        foreach ((array) get_option('active_plugins', []) as $plugin_path) {
-            $slug = self::get_plugin_slug($plugin_path);
+        foreach (SHYPDR_Active_Plugins::get_paths() as $plugin_path) {
+            $slug = SHYPDR_Active_Plugins::get_slug($plugin_path);
             if (in_array($slug, $saved, true) && self::analyze_plugin($plugin_path)['score'] >= 80) {
                 $unconfirmed[] = $slug;
             }
@@ -362,6 +351,7 @@ class SHYPDR_Plugin_Scanner {
         $kept = array_diff(self::get_saved_essential_plugins(), self::get_unconfirmed_essential_plugins(), $offered);
         update_option('shypdr_essential_plugins', array_values(array_unique(array_merge($kept, array_intersect($offered, $chosen)))));
         update_option('shypdr_essential_confirmed', 1);
+        delete_option('shypdr_plugin_analysis'); // only told which entries were not a choice
         self::rebuild_restrictable_data();
     }
 
@@ -369,63 +359,121 @@ class SHYPDR_Plugin_Scanner {
      * Known heavy ecosystems — parent slug => URL keywords that trigger loading.
      * Children are resolved via the dependency map automatically.
      *
+     * A keyword is a whole part of the address: 'product' finds /product/x/ and not
+     * /product-category/ or /productivity/. The addresses that a site really has are
+     * added by build_restriction_rules(), and pages with content are in the index.
+     *
      * 'query_keys' and 'cookies' trigger loading on any path. The MU-loader has
      * its own copy of the ones listed here ($default_signals), so that they work
      * with a payload written before they existed. Keep the two in step.
      */
     private static $heavy_ecosystems = [
         'woocommerce' => [
-            'keywords' => ['shop', 'product', 'products', 'cart', 'checkout', 'my-account', 'order-received', 'order-pay'],
+            'keywords' => [
+                'shop', 'product', 'products', 'cart', 'checkout', 'my-account', 'order-received', 'order-pay',
+                'product-category', 'product-categories', 'product-tag', 'product-tags', 'product-brand', 'product-brands',
+                'product-search', 'product-list', 'product-page', 'products-page', 'shop-page', 'cart-page', 'checkout-page',
+                'shopping-cart', 'my-cart',
+            ],
             'query_keys' => ['add-to-cart', 'download_file', 'remove_item', 'undo_item', 'order_again', 'pay_for_order', 'product_cat', 'product_tag'],
             'cookies' => ['woocommerce_items_in_cart'],
             'post_types' => ['product', 'shop_order', 'shop_coupon', 'product_variation'],
             'logged_in_only' => false,
         ],
         'learnpress' => [
-            'keywords' => ['courses', 'course', 'lessons', 'lesson', 'quiz', 'quizzes', 'instructor', 'become-instructor'],
+            'keywords' => [
+                'courses', 'course', 'lessons', 'lesson', 'quiz', 'quizzes', 'instructor', 'become-instructor',
+                'course-category', 'course-categories', 'course-tag', 'course-tags', 'course-list', 'course-archive',
+                'all-courses', 'my-courses', 'instructors', 'instructor-profile', 'instructor-registration',
+                'become-an-instructor', 'lp-profile', 'lp-checkout', 'become-a-teacher',
+            ],
             'query_keys' => ['lp-ajax'],
             'post_types' => ['lp_course', 'lp_lesson', 'lp_quiz', 'lp_question', 'lp_order'],
             'logged_in_only' => false,
         ],
         'affiliatewp' => [
-            'keywords' => ['affiliate', 'affiliates', 'referral', 'partner', 'partner-dashboard'],
+            'keywords' => [
+                'affiliate', 'affiliates', 'referral', 'partner', 'partner-dashboard', 'affiliate-area', 'affiliate-login',
+                'affiliate-register', 'affiliate-registration', 'affiliate-signup', 'affiliate-dashboard',
+                'affiliate-portal', 'affiliate-program', 'affiliate-programme', 'affiliate-application', 'affiliate-terms',
+                'become-an-affiliate', 'referrals', 'referral-program', 'partners', 'partner-area', 'partner-login',
+                'partner-register', 'partner-registration', 'partner-portal', 'partner-program', 'become-a-partner',
+            ],
             'query_keys' => ['ref'],
             'post_types' => ['affiliate'],
             'logged_in_only' => false,
         ],
         'affiliate-wp' => [
-            'keywords' => ['affiliate', 'affiliates', 'referral', 'partner', 'partner-dashboard'],
+            'keywords' => [
+                'affiliate', 'affiliates', 'referral', 'partner', 'partner-dashboard', 'affiliate-area', 'affiliate-login',
+                'affiliate-register', 'affiliate-registration', 'affiliate-signup', 'affiliate-dashboard',
+                'affiliate-portal', 'affiliate-program', 'affiliate-programme', 'affiliate-application', 'affiliate-terms',
+                'become-an-affiliate', 'referrals', 'referral-program', 'partners', 'partner-area', 'partner-login',
+                'partner-register', 'partner-registration', 'partner-portal', 'partner-program', 'become-a-partner',
+            ],
             'query_keys' => ['ref'],
             'post_types' => ['affiliate'],
             'logged_in_only' => false,
         ],
         'bbpress' => [
-            'keywords' => ['forums', 'forum', 'topics', 'topic', 'community', 'discussion'],
+            'keywords' => [
+                'forums', 'forum', 'topics', 'topic', 'community', 'discussion', 'topic-tag', 'topic-tags', 'forum-category',
+                'forum-topics', 'community-forum', 'community-forums', 'support-forum', 'support-forums', 'discussions',
+                'discussion-board',
+            ],
             'post_types' => ['forum', 'topic', 'reply'],
             'logged_in_only' => false,
         ],
         'the-events-calendar' => [
-            'keywords' => ['events', 'event', 'calendar', 'tribe-events'],
+            'keywords' => [
+                'events', 'event', 'calendar', 'tribe-events', 'event-category', 'event-categories', 'event-tag',
+                'event-tags', 'event-list', 'events-list', 'event-calendar', 'events-calendar', 'event-details',
+                'all-events', 'upcoming-events', 'past-events', 'our-events',
+            ],
             'post_types' => ['tribe_events', 'tribe_venue', 'tribe_organizer'],
             'logged_in_only' => false,
         ],
         'restrict-content-pro' => [
-            'keywords' => ['members', 'member', 'register', 'login', 'subscription', 'account'],
+            'keywords' => [
+                'members', 'member', 'register', 'login', 'subscription', 'account', 'members-area', 'members-only',
+                'member-area', 'member-login', 'member-register', 'member-registration', 'member-dashboard', 'membership',
+                'memberships', 'membership-account', 'registration', 'subscriptions', 'subscription-details', 'accounts',
+                'account-details', 'my-account', 'user-login', 'user-account', 'login-register',
+            ],
             'post_types' => ['rcp_subscription', 'rcp_payment'],
             'logged_in_only' => false,
         ],
         'fluentform' => [
-            'keywords' => ['contact', 'form', 'apply', 'submit', 'booking', 'appointment', 'schedule'],
+            'keywords' => [
+                'contact', 'form', 'apply', 'submit', 'booking', 'appointment', 'schedule', 'contact-us', 'contact-me',
+                'contact-page', 'contact-form', 'contacts', 'forms', 'application-form', 'registration-form', 'order-form',
+                'quote-form', 'feedback-form', 'apply-now', 'apply-online', 'apply-here', 'submit-form', 'submit-request',
+                'submit-a-request', 'submit-ticket', 'submit-a-ticket', 'booking-form', 'bookings', 'online-booking',
+                'appointments', 'book-appointment', 'book-an-appointment', 'schedule-appointment', 'schedule-an-appointment',
+                'schedule-a-call', 'schedule-a-demo',
+            ],
             'post_types' => ['fluentform'],
             'logged_in_only' => false,
         ],
         'jetformbuilder' => [
-            'keywords' => ['contact', 'form', 'apply', 'submit', 'booking', 'appointment', 'schedule'],
+            'keywords' => [
+                'contact', 'form', 'apply', 'submit', 'booking', 'appointment', 'schedule', 'contact-us', 'contact-me',
+                'contact-page', 'contact-form', 'contacts', 'forms', 'application-form', 'registration-form', 'order-form',
+                'quote-form', 'feedback-form', 'apply-now', 'apply-online', 'apply-here', 'submit-form', 'submit-request',
+                'submit-a-request', 'submit-ticket', 'submit-a-ticket', 'booking-form', 'bookings', 'online-booking',
+                'appointments', 'book-appointment', 'book-an-appointment', 'schedule-appointment', 'schedule-an-appointment',
+                'schedule-a-call', 'schedule-a-demo',
+            ],
             'post_types' => ['jet-form-builder'],
             'logged_in_only' => false,
         ],
         'contact-form-7' => [
-            'keywords' => ['contact', 'form', 'apply', 'submit'],
+            'keywords' => [
+                'contact', 'form', 'apply', 'submit', 'contact-us', 'contact-me', 'contact-page', 'contact-form', 'contacts',
+                'forms', 'application-form', 'registration-form', 'order-form', 'quote-form', 'feedback-form', 'apply-now',
+                'apply-online', 'apply-here', 'submit-form', 'submit-request', 'submit-a-request', 'submit-ticket',
+                'submit-a-ticket', 'booking-form',
+            ],
             'post_types' => [],
             'logged_in_only' => false,
         ],
@@ -499,7 +547,7 @@ class SHYPDR_Plugin_Scanner {
      * @return array Slug => ['reason' => 'ecosystem'|'dependency'|'name'|'manual', 'parent' => slug or '']
      */
     public static function get_restrictable_candidates() {
-        $active_plugins = get_option('active_plugins', []);
+        $active_plugins = SHYPDR_Active_Plugins::get_paths();
         $candidates = [];
 
         // Get the dependency map so we can resolve ecosystem children
@@ -523,7 +571,7 @@ class SHYPDR_Plugin_Scanner {
 
         // Analyze each active plugin
         foreach ($active_plugins as $plugin_path) {
-            $slug = self::get_plugin_slug($plugin_path);
+            $slug = SHYPDR_Active_Plugins::get_slug($plugin_path);
 
             // Skip the hyperdrive plugin itself
             if ($slug === 'samybaxy-hyperdrive') {
@@ -608,8 +656,7 @@ class SHYPDR_Plugin_Scanner {
      */
     public static function build_restriction_rules() {
         $rules = [];
-        $active_plugins = get_option('active_plugins', []);
-        $active_slugs = array_map([__CLASS__, 'get_plugin_slug'], $active_plugins);
+        $active_slugs = SHYPDR_Active_Plugins::get_slugs();
 
         // Only build rules for ecosystems that have active plugins
         foreach (self::$heavy_ecosystems as $parent => $rule) {
