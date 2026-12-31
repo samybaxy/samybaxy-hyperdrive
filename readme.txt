@@ -4,7 +4,7 @@ Donate link: https://github.com/samybaxy/samybaxy-hyperdrive/blob/main/DONATE.md
 Tags: performance, optimization, speed, caching, conditional-loading
 Requires at least: 6.4
 Tested up to: 6.9
-Stable tag: 6.1.9
+Stable tag: 6.1.10
 Requires PHP: 8.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -14,7 +14,7 @@ Load only essential plugins per page for 65-75% faster WordPress sites through i
 == Description ==
 
 **Status:** Production Ready
-**Current Version:** 6.1.9
+**Current Version:** 6.1.10
 
 Samybaxy's Hyperdrive makes WordPress sites **65-75% faster** by intelligently loading only the plugins needed for each page.
 
@@ -340,6 +340,9 @@ Yes, the plugin supports WordPress multisite installations.
 
 == Changelog ==
 
+= 6.1.10 - December 31, 2026 =
+* 🐛 **Fixed: WooCommerce payment callbacks could be filtered.** Payment gateways that confirm payments through WooCommerce's `wc-api` endpoint (`/?wc-api=...` or `/wc-api/.../`) could reach the site while WooCommerce was restricted on that URL, so the callback was never handled and no error was shown. Both forms now bypass filtering, the same way `wc-ajax` requests already do.
+
 = 6.1.9 - May 28, 2026 =
 🐛 **Bug fixes + cleanup pass: lookup table refills correctly after plugin changes, MU-loader no longer thrashes the object cache, dead code removed**
 
@@ -572,6 +575,9 @@ On sites with 100+ active plugins, the activation handler did synchronous file I
 * ✨ New: Admin settings page for configuration
 
 == Upgrade Notice ==
+
+= 6.1.10 =
+Fixes WooCommerce payment gateway callbacks (wc-api) being missed on some sites. Recommended for all WooCommerce stores.
 
 = 6.0.1 =
 🛒 Fixes payment gateway loading on checkout pages. Recommended update for all WooCommerce users.

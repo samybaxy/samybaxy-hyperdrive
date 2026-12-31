@@ -3,7 +3,7 @@
  * Plugin Name: Samybaxy's Hyperdrive - MU Loader
  * Plugin URI: https://github.com/samybaxy/samybaxy-hyperdrive
  * Description: High-performance plugin filter using blacklist architecture. Loads everything by default, only restricts known-heavy plugins when not needed. Requires the main Samybaxy's Hyperdrive plugin.
- * Version: 6.1.9
+ * Version: 6.1.10
  * Author: samybaxy
  * Author URI: https://github.com/samybaxy
  * License: GPL v2 or later
@@ -36,7 +36,7 @@ if (!defined('ABSPATH')) {
 // Define constants FIRST so main plugin knows MU-loader is installed
 if (!defined('SHYPDR_MU_LOADER_ACTIVE')) {
     define('SHYPDR_MU_LOADER_ACTIVE', true);
-    define('SHYPDR_MU_LOADER_VERSION', '6.1.9');
+    define('SHYPDR_MU_LOADER_VERSION', '6.1.10');
 }
 
 // CRITICAL: Never filter on admin, AJAX, REST, CRON, CLI
@@ -70,6 +70,8 @@ if (strpos($shypdr_request_uri, '/wp-admin') !== false ||
     strpos($shypdr_request_uri, 'rest_route=') !== false ||
     strpos($shypdr_request_uri, 'admin-ajax.php') !== false ||
     strpos($shypdr_request_uri, 'wc-ajax=') !== false ||
+    strpos($shypdr_request_uri, 'wc-api=') !== false ||
+    strpos($shypdr_request_uri, '/wc-api/') !== false ||
     strpos($shypdr_request_uri, 'wp-activate.php') !== false ||
     strpos($shypdr_request_uri, 'wp-signup.php') !== false ||
     strpos($shypdr_request_uri, 'xmlrpc.php') !== false) {
