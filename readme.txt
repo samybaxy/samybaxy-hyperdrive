@@ -241,6 +241,7 @@ This release changes which plugins load on some pages. After the update Hyperdri
 * ✨ **New: the Essential Plugins page works as a switch.** It lists the plugins that can be left out, says why, and has "Never restrict" for each. If you ticked plugins there before, confirm your choice once.
 * ✨ **New: widgets, menus, block themes, reusable blocks and theme files are scanned.** What they use loads on every page that shows them, and the settings page says what needs each plugin.
 * ✨ **New: queries saved in JetEngine's Query Builder are read**, so that a listing of products loads WooCommerce. If custom code changes what a query lists, set the plugin it needs to "Never restrict".
+* ℹ️ **Reading JetEngine queries is new** and has not been tested with every JetEngine version. If a listing is empty, set the plugin it needs to "Never restrict".
 * ✨ **New: menu links to products and courses** stay in the menu without loading the plugin they belong to.
 * ✨ **New: multisite support, if you ask for it.** Add `define('SHYPDR_MULTISITE', true);` to `wp-config.php`. Without it, every plugin loads on every site of a network.
 * 🐛 **Fixed: Elementor templates counted for pages that never show them**, which kept plugins loaded for no reason.
