@@ -55,7 +55,7 @@ class SHYPDR_Requirements_Cache {
      * Format of the stored data. Raise it when a release needs every site to
      * rebuild: data stored under another version counts as missing.
      */
-    const DATA_VERSION = '4';
+    const DATA_VERSION = '5';
     const DATA_VERSION_OPTION = 'shypdr_data_version';
 
     /**
@@ -509,6 +509,7 @@ class SHYPDR_Requirements_Cache {
      * @return array Empty build
      */
     private static function start_build($signature) {
+        SHYPDR_Jet_Queries::remember();
         return [
             'signature' => $signature,
             'started'   => gmdate('Y-m-d H:i:s', time() - 1),

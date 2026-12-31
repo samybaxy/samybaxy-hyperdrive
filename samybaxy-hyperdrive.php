@@ -491,6 +491,8 @@ function shypdr_run_sitewide_refresh() {
 }
 add_action('shypdr_refresh_sitewide', 'shypdr_run_sitewide_refresh', 10, 0);
 
+add_action('shypdr_check_queries', ['SHYPDR_Jet_Queries', 'check'], 10, 0);
+
 /**
  * Rebuild of every cached data source the MU-loader needs.
  * Shared body between the cron handlers, the "Rebuild Now" button and the
@@ -1028,7 +1030,7 @@ function shypdr_deactivation_handler($network_wide = false) {
  */
 function shypdr_stop_site() {
     foreach (['shypdr_deferred_initial_scan', 'shypdr_deferred_rebuild', 'shypdr_rebuild_sitewide', 'shypdr_refresh_sitewide',
-        'shypdr_continue_index', 'shypdr_periodic_rebuild', 'shypdr_make_rewrite_rules'] as $hook) {
+        'shypdr_continue_index', 'shypdr_periodic_rebuild', 'shypdr_make_rewrite_rules', 'shypdr_check_queries'] as $hook) {
         if (wp_next_scheduled($hook)) {
             wp_clear_scheduled_hook($hook);
         }

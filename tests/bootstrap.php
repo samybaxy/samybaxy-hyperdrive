@@ -48,6 +48,8 @@ function shypdr_tests_reset() {
     $GLOBALS['TAXONOMIES'] = ['category' => [['post'], 'category'], 'post_tag' => [['post'], 'tag']];
     $GLOBALS['HOME']      = 'http://example.test';
     $GLOBALS['MULTISITE'] = false;
+    $GLOBALS['INIT']      = 'done';
+    $GLOBALS['AJAX']      = false;
     $GLOBALS['SITE']      = 1;
     $GLOBALS['SITE_STACK'] = [];
     $GLOBALS['SITES']     = [1 => null]; // ID => state of the sites that are not current
@@ -376,7 +378,11 @@ class ShypdrTestRedirect extends Exception {}
 class ShypdrTestDie extends Exception {}
 
 function is_wp_error($v) { return $v instanceof WP_Error; }
-function wp_json_encode($v) { return json_encode($v); }
+function wp_json_encode($v, $flags = 0) { return json_encode($v, $flags); }
+/** 'done', 'doing' or 'before' */
+function did_action($h) { return $h === 'init' && $GLOBALS['INIT'] !== 'before' ? 1 : 0; }
+function doing_action($h = null) { return $h === 'init' && $GLOBALS['INIT'] === 'doing'; }
+function wp_doing_ajax() { return $GLOBALS['AJAX']; }
 function current_time($t) { return $t === 'mysql' ? gmdate('Y-m-d H:i:s') : time(); }
 function is_admin() { return $GLOBALS['IS_ADMIN']; }
 function is_multisite() { return $GLOBALS['MULTISITE']; }
@@ -472,6 +478,7 @@ function get_plugin_data($file, $markup = true, $translate = true) {
 
 /** Answers only the handful of queries the plugin sends. */
 class ShypdrFakeWpdb {
+    public $prefix = 'wp_';
     public $posts = 'wp_posts';
     public $postmeta = 'wp_postmeta';
     public $options = 'wp_options';

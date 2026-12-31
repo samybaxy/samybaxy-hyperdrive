@@ -101,6 +101,11 @@ class SHYPDR_Runtime {
             add_action($hook, ['SHYPDR_Menu_Links', 'handle_new_rewrite_rules'], 10, 0);
         }
 
+        // Queries saved in JetEngine are not posts. Visitors cannot change them.
+        if (is_admin() || !in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)) {
+            add_action('shutdown', ['SHYPDR_Jet_Queries', 'handle_request_end']);
+        }
+
         if (is_multisite()) {
             add_action('switch_blog', [__CLASS__, 'forget_site_data'], 10, 0);
         }

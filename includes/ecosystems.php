@@ -24,6 +24,7 @@
  * - widgets, widget_prefixes: Elementor widgets, exact names and beginnings
  * - sidebar_widgets: beginnings of widget IDs
  * - page_templates:  parts of file names of page templates
+ * - tables:          beginnings of table and class names in SQL queries, lower case
  *
  * A name that is listed for two plugins counts for the first one.
  *
@@ -73,6 +74,7 @@ return [
             'hooks' => ['elementor_pro/'],
         ],
         'woocommerce' => [
+            'tables' => ['wc_', 'woocommerce_'],
             'keywords' => [
                 'shop', 'product', 'products', 'cart', 'checkout', 'my-account', 'order-received', 'order-pay',
                 'product-category', 'product-categories', 'product-tag', 'product-tags', 'product-brand', 'product-brands',
@@ -139,6 +141,7 @@ return [
             ],
         ],
         'learnpress' => [
+            'tables' => ['learnpress_'],
             'keywords' => [
                 'courses', 'course', 'lessons', 'lesson', 'quiz', 'quizzes', 'instructor', 'become-instructor',
                 'course-category', 'course-categories', 'course-tag', 'course-tags', 'course-list', 'course-archive',
@@ -164,6 +167,7 @@ return [
             'page_templates' => ['learnpress'],
         ],
         'affiliatewp' => [
+            'tables' => ['affiliate_wp_'],
             'keywords' => $affiliate_words,
             'query_keys' => ['ref'],
             'alias' => 'affiliate-wp',
@@ -223,6 +227,7 @@ return [
             'sidebar_widgets' => ['rcp_'],
         ],
         'fluentform' => [
+            'tables' => ['fluentform_'],
             'keywords' => $form_words,
             'children' => ['fluentformpro', 'fluent-forms-pro'],
             'classes' => ['FluentForm\\Framework\\Foundation\\Application'],
@@ -235,6 +240,7 @@ return [
             'sidebar_widgets' => ['fluentform'],
         ],
         'jetformbuilder' => [
+            'tables' => ['jet_fb_'],
             'keywords' => $form_words,
             'constants' => ['JETFORMBUILDER_VERSION'],
             'hooks' => ['jetformbuilder/', 'jet_form_builder/', 'jet_form_builder_'],

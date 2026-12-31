@@ -27,10 +27,10 @@ final class EcosystemsTest extends UnitTestCase {
 
     public function test_c03_entries_can_be_found() {
         $kinds = ['keywords', 'query_keys', 'cookies', 'alias', 'children', 'slug_prefixes', 'classes', 'constants', 'hooks', 'post_types', 'taxonomies',
-            'shortcodes', 'blocks', 'widgets', 'widget_prefixes', 'sidebar_widgets', 'page_templates'];
+            'shortcodes', 'blocks', 'widgets', 'widget_prefixes', 'sidebar_widgets', 'page_templates', 'tables'];
         foreach ($this->plugins() as $slug => $plugin) {
             $this->assertSame([], array_diff(array_keys($plugin), $kinds), "$slug has a member that nothing reads");
-            foreach (array_intersect_key($plugin, array_flip(['shortcodes', 'blocks', 'widgets', 'widget_prefixes', 'sidebar_widgets', 'keywords'])) as $kind => $names) {
+            foreach (array_intersect_key($plugin, array_flip(['shortcodes', 'blocks', 'widgets', 'widget_prefixes', 'sidebar_widgets', 'keywords', 'tables'])) as $kind => $names) {
                 $this->assertSame(array_map('strtolower', $names), $names, "$slug: $kind are looked up in lower case");
                 $this->assertSame(array_values(array_unique($names)), $names, "$slug: $kind");
             }

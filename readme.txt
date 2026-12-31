@@ -208,7 +208,7 @@ Yes, if it needs more memory than PHP is allowed to use. After two failed attemp
 
 = Are there things it cannot detect? =
 
-* JetEngine listings that get their items from the Query Builder. If such a listing shows products, courses or the like, set the plugin to "Never restrict".
+* Queries saved in JetEngine's Query Builder are read, so a listing of products loads WooCommerce. If it cannot be told what a query lists (relations, for example), every plugin loads on the pages that use it. If your own code changes what a query lists, set the plugin it needs to "Never restrict". Changes to a query take effect after a minute or two.
 * Theme files are searched for shortcodes, Elementor templates and WooCommerce carts. Output that a plugin or theme creates in another way is not found.
 
 == Screenshots ==

@@ -252,6 +252,9 @@ class SHYPDR_Main {
             case 'pattern':
                 /* translators: %s: block pattern name */
                 return sprintf( __( 'Block pattern: %s', 'samybaxy-hyperdrive' ), $name );
+            case 'query':
+                /* translators: %s: name of a query saved in JetEngine */
+                return sprintf( __( 'JetEngine query: %s', 'samybaxy-hyperdrive' ), $name );
             case 'wp_block':
                 /* translators: %s: reusable block title */
                 return sprintf( __( 'Reusable block: %s', 'samybaxy-hyperdrive' ), $name );

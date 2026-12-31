@@ -17,7 +17,7 @@ function shypdr_uninstall_site() {
     global $wpdb;
 
     foreach (['shypdr_deferred_initial_scan', 'shypdr_deferred_rebuild', 'shypdr_rebuild_sitewide', 'shypdr_refresh_sitewide',
-        'shypdr_continue_index', 'shypdr_periodic_rebuild', 'shypdr_make_rewrite_rules'] as $hook) {
+        'shypdr_continue_index', 'shypdr_periodic_rebuild', 'shypdr_make_rewrite_rules', 'shypdr_check_queries'] as $hook) {
         if (wp_next_scheduled($hook)) {
             wp_clear_scheduled_hook($hook);
         }

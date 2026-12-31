@@ -801,6 +801,7 @@ class SHYPDR_Content_Analyzer {
      * - widget:<id>: a widget in a sidebar
      * - menu:<id>: a menu item, see read_menu_items()
      * - file:<path>: a PHP file of the theme, see read_theme_files()
+     * - query:<number>: a query saved in JetEngine's Query Builder
      * - theme:, jet: the theme's settings, and JetThemeCore's list of assignments
      *
      * @param int|string   $key Key
@@ -852,6 +853,9 @@ class SHYPDR_Content_Analyzer {
 
             case 'widget':
                 return self::read_widget($name);
+
+            case 'query':
+                return SHYPDR_Jet_Queries::read((int) $name);
 
             case 'theme':
                 return self::read_value(get_option('theme_mods_' . get_stylesheet(), []), false);
@@ -1035,6 +1039,10 @@ class SHYPDR_Content_Analyzer {
             if (!isset(self::$size_settings[$name])) {
                 $found['numbers'][(int) $value] = true;
             }
+            // custom_query_id of a listing, _query_id of a listing item
+            if ((int) $value > 0 && stripos($name, 'query') !== false) {
+                $found['references']['query:' . (int) $value] = true;
+            }
         } elseif (is_string($value)) {
             if (strpos($value, '[') !== false) {
                 $found['texts'][] = $value;
@@ -1071,6 +1079,11 @@ class SHYPDR_Content_Analyzer {
                 continue;
             }
 
+            if (strpos($match[1], 'jet-') !== 0) {
+                // The Query Loop block numbers itself with it
+                unset($attributes['queryId']);
+            }
+
             $ref = is_numeric($attributes['ref'] ?? null) ? (int) $attributes['ref'] : 0;
             $slug = is_string($attributes['slug'] ?? null) ? $attributes['slug'] : '';
             switch ($match[1]) {
@@ -1104,24 +1117,31 @@ class SHYPDR_Content_Analyzer {
     }
 
     /**
-     * Pick the template IDs out of collected values.
+     * Pick the template IDs out of collected values, and what shortcodes refer to.
      *
      * @param array $found See NOTHING_FOUND
-     * @return array Template IDs
+     * @return array Keys for get_document()
      */
     private static function get_references(array $found) {
         $numbers = $found['numbers'];
+        $queries = [];
         foreach ($found['texts'] as $text) {
             // [elementor-template id="55"], and dynamic tags with URL-encoded settings
             if (preg_match_all('/\[[a-zA-Z][^\]]*\]/', $text, $shortcodes)) {
-                preg_match_all('/\d+/', rawurldecode(implode(' ', $shortcodes[0])), $matches);
+                $shortcodes = rawurldecode(implode(' ', $shortcodes[0]));
+                preg_match_all('/\d+/', $shortcodes, $matches);
                 $numbers += array_flip(array_map('intval', $matches[0]));
+                // query_id="5", "custom_query_id":"5"
+                preg_match_all('/query\w*["\']?\s*[=:]\s*["\']?0*([1-9]\d*)/i', $shortcodes, $matches);
+                foreach ($matches[1] as $query_id) {
+                    $queries[] = 'query:' . $query_id;
+                }
             }
         }
         if (empty($numbers)) {
-            return [];
+            return $queries;
         }
-        return array_keys(array_intersect_key($numbers, self::get_templates()));
+        return array_merge($queries, array_keys(array_intersect_key($numbers, self::get_templates())));
     }
 
     /**
@@ -1275,7 +1295,7 @@ class SHYPDR_Content_Analyzer {
      * @param string $slug Plugin slug
      * @return bool Whether the plugin is active, under any of its folder names
      */
-    private static function is_plugin_active($slug) {
+    public static function is_plugin_active($slug) {
         return (bool) array_intersect(SHYPDR_Dependency_Detector::with_aliases([$slug]), SHYPDR_Active_Plugins::get_slugs());
     }
 
