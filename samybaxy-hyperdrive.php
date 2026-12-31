@@ -3,7 +3,7 @@
  * Plugin Name: Samybaxy's Hyperdrive
  * Plugin URI: https://github.com/samybaxy/samybaxy-hyperdrive
  * Description: Revolutionary plugin filtering - Load only essential plugins per page. Requires MU-plugin loader for actual performance gains.
- * Version: 6.1.10
+ * Version: 6.1.11
  * Author: samybaxy
  * Author URI: https://github.com/samybaxy
  * License: GPL v2 or later
@@ -21,7 +21,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Core initialization constants
-define('SHYPDR_VERSION', '6.1.10');
+define('SHYPDR_VERSION', '6.1.11');
 define('SHYPDR_DIR', plugin_dir_path(__FILE__));
 define('SHYPDR_URL', plugin_dir_url(__FILE__));
 define('SHYPDR_BASENAME', plugin_basename(__FILE__));
@@ -59,6 +59,7 @@ function shypdr_maybe_rebuild_mu_payload($option) {
         'shypdr_url_requirements',
         'shypdr_dependency_map',
         'shypdr_sitewide_plugins',
+        'permalink_structure',
     ];
 
     if (!in_array($option, $sources, true)) {
@@ -71,6 +72,20 @@ function shypdr_maybe_rebuild_mu_payload($option) {
 }
 add_action('updated_option', 'shypdr_maybe_rebuild_mu_payload', 10, 1);
 add_action('added_option', 'shypdr_maybe_rebuild_mu_payload', 10, 1);
+
+/**
+ * Refresh the front page's entry in the per-page index when a setting that
+ * decides what the front page shows changes.
+ *
+ * @param string $option Option name that triggered the hook.
+ */
+function shypdr_maybe_refresh_front_entry($option) {
+    if (in_array($option, ['show_on_front', 'page_on_front', 'posts_per_page', 'sticky_posts'], true)) {
+        SHYPDR_Requirements_Cache::refresh_front_entry();
+    }
+}
+add_action('updated_option', 'shypdr_maybe_refresh_front_entry', 10, 1);
+add_action('added_option', 'shypdr_maybe_refresh_front_entry', 10, 1);
 
 /**
  * Purge any active page-cache plugin when Hyperdrive's filtering CONFIG
@@ -348,6 +363,17 @@ function shypdr_run_full_rebuild($include_heavy = true) {
         $results['payload'] = 'error: ' . $e->getMessage();
     }
 
+    // A full rebuild that succeeded is the setup shypdr_needs_setup waits for,
+    // whichever way it was started.
+    if ($include_heavy) {
+        $failed = array_filter($results, function ($result) {
+            return is_string($result) && strpos($result, 'error: ') === 0;
+        });
+        if (empty($failed)) {
+            delete_option('shypdr_needs_setup');
+        }
+    }
+
     return $results;
 }
 
@@ -438,6 +464,9 @@ function shypdr_check_version_upgrade() {
         // Cheap synchronous: update MU-loader file (single copy operation).
         shypdr_install_mu_loader();
 
+        // Versions up to 6.1.10 logged full URLs to a guessable public file.
+        shypdr_delete_runtime_logs(true);
+
         // Store new version BEFORE scheduling cron so reruns are idempotent.
         update_option('shypdr_version', SHYPDR_VERSION);
 
@@ -448,6 +477,47 @@ function shypdr_check_version_upgrade() {
     }
 }
 add_action('admin_init', 'shypdr_check_version_upgrade');
+
+/**
+ * Replace an outdated MU-loader file on any request.
+ *
+ * Background auto-updates replace the plugin without anyone opening wp-admin,
+ * and until then the old loader would keep running. The constant holds the
+ * version of the loader that this request started with.
+ *
+ * One attempt per version every 10 minutes, whether it worked or not: a
+ * read-only folder fails every time, and an OPcache that ignores file changes
+ * keeps reporting the old version after a successful copy.
+ */
+function shypdr_maybe_update_mu_loader() {
+    if (!defined('SHYPDR_MU_LOADER_VERSION') || SHYPDR_MU_LOADER_VERSION === SHYPDR_VERSION) {
+        return;
+    }
+    if (get_transient('shypdr_mu_update_attempt') === SHYPDR_VERSION) {
+        return;
+    }
+    set_transient('shypdr_mu_update_attempt', SHYPDR_VERSION, 600);
+
+    shypdr_install_mu_loader();
+    shypdr_delete_runtime_logs(true);
+}
+add_action('plugins_loaded', 'shypdr_maybe_update_mu_loader', 1);
+
+/**
+ * Message for an MU-loader installation error code.
+ *
+ * @param string $code Error code from shypdr_install_mu_loader().
+ * @return string
+ */
+function shypdr_get_mu_error_message( $code ) {
+    $messages = [
+        'source_missing' => __( 'MU-loader source file not found', 'samybaxy-hyperdrive' ),
+        'mkdir_failed'   => __( 'Could not create mu-plugins directory', 'samybaxy-hyperdrive' ),
+        'not_writable'   => __( 'mu-plugins directory is not writable', 'samybaxy-hyperdrive' ),
+        'copy_failed'    => __( 'Could not copy MU-loader file', 'samybaxy-hyperdrive' ),
+    ];
+    return $messages[ $code ] ?? __( 'Unknown error', 'samybaxy-hyperdrive' );
+}
 
 /**
  * Install MU-plugin loader automatically
@@ -461,25 +531,39 @@ function shypdr_install_mu_loader() {
 
     // Check if source file exists
     if ( ! file_exists( $source_file ) ) {
-        return new WP_Error( 'source_missing', __( 'MU-loader source file not found', 'samybaxy-hyperdrive' ) );
+        return new WP_Error( 'source_missing', shypdr_get_mu_error_message( 'source_missing' ) );
     }
 
     // Create mu-plugins directory if it doesn't exist
     if ( ! file_exists( $mu_plugins_dir ) ) {
         if ( ! wp_mkdir_p( $mu_plugins_dir ) ) {
-            return new WP_Error( 'mkdir_failed', __( 'Could not create mu-plugins directory', 'samybaxy-hyperdrive' ) );
+            return new WP_Error( 'mkdir_failed', shypdr_get_mu_error_message( 'mkdir_failed' ) );
         }
     }
 
     // Check if we can write to mu-plugins directory
     // Use WordPress filesystem check instead of is_writable()
     if ( ! wp_is_writable( $mu_plugins_dir ) ) {
-        return new WP_Error( 'not_writable', __( 'mu-plugins directory is not writable', 'samybaxy-hyperdrive' ) );
+        return new WP_Error( 'not_writable', shypdr_get_mu_error_message( 'not_writable' ) );
     }
 
-    // Copy MU-loader file
-    if ( ! copy( $source_file, $dest_file ) ) {
-        return new WP_Error( 'copy_failed', __( 'Could not copy MU-loader file', 'samybaxy-hyperdrive' ) );
+    // Copy to a temporary name, then rename: a request that arrives halfway
+    // must never include half a file. The name must not end in .php, because
+    // WordPress loads every .php file in this directory.
+    $temp_file = $mu_plugins_dir . '/shypdr-mu-loader.' . uniqid( '', true ) . '.tmp';
+    if ( ! @copy( $source_file, $temp_file ) || ! @rename( $temp_file, $dest_file ) ) {
+        if ( file_exists( $temp_file ) ) {
+            @unlink( $temp_file );
+        }
+        return new WP_Error( 'copy_failed', shypdr_get_mu_error_message( 'copy_failed' ) );
+    }
+
+    // wp_opcache_invalidate() is an admin include, so it is missing on the
+    // front-end requests that install an auto-updated loader.
+    if ( function_exists( 'wp_opcache_invalidate' ) ) {
+        wp_opcache_invalidate( $dest_file, true );
+    } elseif ( function_exists( 'opcache_invalidate' ) ) {
+        @opcache_invalidate( $dest_file, true );
     }
 
     return true;
@@ -501,19 +585,32 @@ function shypdr_uninstall_mu_loader() {
 }
 
 /**
- * Check if MU-loader is installed and active
+ * Check if the MU-loader file was loaded when this request started. Only then
+ * is SHYPDR_MU_LOADER_VERSION defined.
+ *
+ * @return bool
+ */
+function shypdr_is_mu_loader_running() {
+    return defined('SHYPDR_MU_LOADER_ACTIVE') && SHYPDR_MU_LOADER_ACTIVE === true && defined('SHYPDR_MU_LOADER_VERSION');
+}
+
+/**
+ * Check if the MU-loader file is in place. It may have been installed during
+ * this request, in which case it runs from the next one.
+ *
+ * @return bool
+ */
+function shypdr_is_mu_loader_installed() {
+    return file_exists(WPMU_PLUGIN_DIR . '/shypdr-mu-loader.php');
+}
+
+/**
+ * Check if MU-loader is running, or installed and about to run
  *
  * @return bool
  */
 function shypdr_is_mu_loader_active() {
-    // Check if constant is defined (MU-loader is running)
-    if (defined('SHYPDR_MU_LOADER_ACTIVE') && SHYPDR_MU_LOADER_ACTIVE === true) {
-        return true;
-    }
-
-    // Also check if file exists (for immediate feedback after installation)
-    $mu_loader_file = WPMU_PLUGIN_DIR . '/shypdr-mu-loader.php';
-    return file_exists($mu_loader_file);
+    return shypdr_is_mu_loader_running() || shypdr_is_mu_loader_installed();
 }
 
 /**
@@ -528,6 +625,81 @@ function shypdr_get_mu_filter_data() {
 
     return $GLOBALS['shypdr_mu_filter_data'] ?? null;
 }
+
+/**
+ * Folder that holds the runtime log.
+ *
+ * @return string Absolute path, or '' when the uploads folder is unavailable.
+ */
+function shypdr_get_runtime_log_dir() {
+    $upload_dir = wp_upload_dir();
+    return empty($upload_dir['error']) ? trailingslashit($upload_dir['basedir']) . 'shypdr-logs' : '';
+}
+
+/**
+ * Delete runtime log files.
+ *
+ * @param bool $legacy_only Only the fixed-name files written up to 6.1.10.
+ */
+function shypdr_delete_runtime_logs($legacy_only = false) {
+    $log_dir = shypdr_get_runtime_log_dir();
+    if ($log_dir === '' || !is_dir($log_dir)) {
+        return;
+    }
+
+    $names = ['runtime.log', 'runtime.log.1'];
+    if (!$legacy_only) {
+        $names = array_merge($names, preg_grep('/^runtime-.*\.log(\.1)?$/', scandir($log_dir) ?: []));
+    }
+    foreach ($names as $name) {
+        if (file_exists($log_dir . '/' . $name)) {
+            @unlink($log_dir . '/' . $name);
+        }
+    }
+}
+
+/**
+ * Remember when runtime logging was switched on.
+ *
+ * @param string $option Option name that triggered the hook.
+ */
+function shypdr_track_runtime_logging($option) {
+    if ($option !== 'shypdr_runtime_logging') {
+        return;
+    }
+    if (get_option('shypdr_runtime_logging', false)) {
+        update_option('shypdr_runtime_logging_since', time());
+    } else {
+        delete_option('shypdr_runtime_logging_since');
+    }
+}
+add_action('updated_option', 'shypdr_track_runtime_logging', 10, 1);
+add_action('added_option', 'shypdr_track_runtime_logging', 10, 1);
+
+/**
+ * Switch runtime logging off once it has been on for 7 days.
+ *
+ * @return bool True when it was switched off just now.
+ */
+function shypdr_maybe_expire_runtime_logging() {
+    if (!get_option('shypdr_runtime_logging', false)) {
+        return false;
+    }
+
+    $since = (int) get_option('shypdr_runtime_logging_since', 0);
+    if ($since === 0) {
+        // Was already on before the time limit existed: the period starts now.
+        update_option('shypdr_runtime_logging_since', time());
+        return false;
+    }
+    if (time() - $since < WEEK_IN_SECONDS) {
+        return false;
+    }
+
+    update_option('shypdr_runtime_logging', 0);
+    return true;
+}
+add_action('admin_init', 'shypdr_maybe_expire_runtime_logging');
 
 // Deactivation hook - Cleanup
 register_deactivation_hook(__FILE__, 'shypdr_deactivation_handler');
@@ -578,6 +750,8 @@ function shypdr_uninstall_handler() {
     delete_option('shypdr_enabled');
     delete_option('shypdr_debug_enabled');
     delete_option('shypdr_runtime_logging');
+    delete_option('shypdr_runtime_logging_since');
+    delete_option('shypdr_runtime_log_suffix');
     delete_option('shypdr_essential_plugins');
     delete_option('shypdr_plugin_analysis');
     delete_option('shypdr_scan_completed');
@@ -596,12 +770,13 @@ function shypdr_uninstall_handler() {
     delete_transient('shypdr_safety_net_last_attempt');
     delete_transient('shypdr_safety_net_notice');
     delete_transient('shypdr_last_manual_rebuild');
+    delete_transient('shypdr_mu_update_attempt');
 
     // Remove runtime log directory
-    $upload_dir = wp_upload_dir();
-    if (empty($upload_dir['error'])) {
-        $log_dir = trailingslashit($upload_dir['basedir']) . 'shypdr-logs';
-        foreach (['runtime.log', 'runtime.log.1', '.htaccess', 'index.html'] as $f) {
+    shypdr_delete_runtime_logs();
+    $log_dir = shypdr_get_runtime_log_dir();
+    if ($log_dir !== '') {
+        foreach (['.htaccess', 'index.html', 'index.php', 'web.config'] as $f) {
             $path = $log_dir . '/' . $f;
             if (file_exists($path)) {
                 @unlink($path);
@@ -702,8 +877,8 @@ function shypdr_admin_notices() {
         ?>
         <div class="notice notice-error is-dismissible">
             <p><strong><?php esc_html_e( 'MU-Loader installation failed:', 'samybaxy-hyperdrive' ); ?></strong> <?php
-            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display-only error message, no action taken
-            echo esc_html( urldecode( sanitize_text_field( wp_unslash( $_GET['shypdr_mu_error'] ) ) ) ); ?></p>
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display-only error code mapped to a fixed message
+            echo esc_html( shypdr_get_mu_error_message( sanitize_key( wp_unslash( $_GET['shypdr_mu_error'] ) ) ) ); ?></p>
             <p><?php
             printf(
                 /* translators: 1: source file path, 2: destination file path */
@@ -759,7 +934,7 @@ function shypdr_handle_mu_install() {
     if (is_wp_error($result)) {
         wp_safe_redirect(add_query_arg([
             'page' => 'shypdr-settings',
-            'shypdr_mu_error' => urlencode($result->get_error_message())
+            'shypdr_mu_error' => $result->get_error_code()
         ], admin_url('options-general.php')));
     } else {
         wp_safe_redirect(add_query_arg([

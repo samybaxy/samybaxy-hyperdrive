@@ -3,7 +3,7 @@
  * Plugin Name: Samybaxy's Hyperdrive - MU Loader
  * Plugin URI: https://github.com/samybaxy/samybaxy-hyperdrive
  * Description: High-performance plugin filter using blacklist architecture. Loads everything by default, only restricts known-heavy plugins when not needed. Requires the main Samybaxy's Hyperdrive plugin.
- * Version: 6.1.10
+ * Version: 6.1.11
  * Author: samybaxy
  * Author URI: https://github.com/samybaxy
  * License: GPL v2 or later
@@ -36,7 +36,19 @@ if (!defined('ABSPATH')) {
 // Define constants FIRST so main plugin knows MU-loader is installed
 if (!defined('SHYPDR_MU_LOADER_ACTIVE')) {
     define('SHYPDR_MU_LOADER_ACTIVE', true);
-    define('SHYPDR_MU_LOADER_VERSION', '6.1.10');
+    define('SHYPDR_MU_LOADER_VERSION', '6.1.11');
+}
+
+// Kill switch for wp-config.php: define('SHYPDR_DISABLE', true);
+if (defined('SHYPDR_DISABLE') && SHYPDR_DISABLE) {
+    return;
+}
+
+// Multisite is not supported yet. Core reads the network's plugin list first and
+// the site's own list second; the filter below keeps one result for both, so the
+// site would get the network's list instead of its own.
+if (function_exists('is_multisite') && is_multisite()) {
+    return;
 }
 
 // CRITICAL: Never filter on admin, AJAX, REST, CRON, CLI
@@ -76,6 +88,56 @@ if (strpos($shypdr_request_uri, '/wp-admin') !== false ||
     strpos($shypdr_request_uri, 'wp-signup.php') !== false ||
     strpos($shypdr_request_uri, 'xmlrpc.php') !== false) {
     return;
+}
+
+// Sitemaps and feeds list content of every post type, so every plugin that
+// registers one has to be loaded while they are built.
+$shypdr_path = strtolower(explode('?', $shypdr_request_uri, 2)[0]);
+if (strpos($shypdr_path, '/wp-sitemap') !== false) {
+    return;
+}
+if (strpos($shypdr_path, 'sitemap') !== false &&
+    (str_ends_with($shypdr_path, '.xml') || str_ends_with($shypdr_path, '.xsl') || str_ends_with($shypdr_path, '.xml.gz'))) {
+    return;
+}
+$shypdr_segments = explode('/', trim($shypdr_path, '/'));
+if (in_array('feed', $shypdr_segments, true) ||
+    in_array(end($shypdr_segments), ['rss', 'rss2', 'rdf', 'atom'], true)) {
+    return;
+}
+
+// Query keys that bypass filtering on any path: sitemaps and feeds, posts
+// requested by number (the path says nothing about them), and page-builder
+// editors and previews, which need the full plugin set.
+$shypdr_bypass_keys = [
+    'sitemap', 'sitemap-stylesheet', 'feed',
+    'p', 'page_id', 'attachment_id',
+    'preview', 'wp_customize', 'customize_changeset_uuid', 'customize_theme',
+    'elementor-preview',             // Elementor
+    'fl_builder',                    // Beaver Builder
+    'et_fb',                         // Divi
+    'ct_builder',                    // Oxygen
+    'bricks',                        // Bricks
+    'breakdance', 'breakdance_iframe', // Breakdance
+    'vc_editable', 'vc_action',      // WPBakery
+    'tve',                           // Thrive Architect
+    'brizy-edit', 'brizy-edit-iframe', // Brizy
+    'fb-edit',                       // Avada
+    'siteorigin_panels_live_editor', // SiteOrigin
+];
+// Site-specific additions from wp-config.php: an array or a comma-separated
+// string. Plugin filters cannot be registered this early.
+if (defined('SHYPDR_BYPASS_QUERY_KEYS')) {
+    $shypdr_extra_keys = is_string(SHYPDR_BYPASS_QUERY_KEYS)
+        ? array_map('trim', explode(',', SHYPDR_BYPASS_QUERY_KEYS))
+        : (array) SHYPDR_BYPASS_QUERY_KEYS;
+    $shypdr_bypass_keys = array_merge($shypdr_bypass_keys, array_filter($shypdr_extra_keys, 'is_string'));
+}
+foreach ($shypdr_bypass_keys as $shypdr_key) {
+    // phpcs:ignore WordPress.Security.NonceVerification -- Read-only early detection, no actions performed
+    if (isset($_GET[$shypdr_key]) || isset($_POST[$shypdr_key])) {
+        return;
+    }
 }
 
 // Fast action parameter check
@@ -182,6 +244,13 @@ if (!is_array($shypdr_payload) || empty($shypdr_payload['enabled'])) {
     ];
 }
 
+// Plain permalinks (/?product=x) cannot be judged from the path. Payloads written
+// by 6.1.10 and older have no 'plain' key; permalink_structure is autoloaded, so
+// reading it instead costs nothing.
+if ($shypdr_payload['plain'] ?? ('' === get_option('permalink_structure', null))) {
+    return;
+}
+
 /**
  * Blacklist-Based Plugin Filter
  *
@@ -213,13 +282,76 @@ class SHYPDR_Early_Filter {
     private static $dependency_map = null;
     private static $sitewide_plugins = null;
 
+    // Query keys and cookies that need an ecosystem on any path. The payload's
+    // rules add to these; they are built in so that the protection does not
+    // depend on the payload having been rebuilt since the loader was updated.
+    private static $default_signals = [
+        'woocommerce' => [
+            'query_keys' => ['add-to-cart', 'download_file', 'remove_item', 'undo_item', 'order_again', 'pay_for_order', 'product_cat', 'product_tag'],
+            'cookies'    => ['woocommerce_items_in_cart'],
+        ],
+        'affiliatewp'  => ['query_keys' => ['ref']],
+        'affiliate-wp' => ['query_keys' => ['ref']],
+        'learnpress'   => ['query_keys' => ['lp-ajax']],
+    ];
+
     /**
      * Initialize early filtering
      */
     public static function init() {
         add_filter('option_active_plugins', [__CLASS__, 'filter_plugins'], 1, 1);
         add_filter('site_option_active_sitewide_plugins', [__CLASS__, 'filter_sitewide_plugins'], 1, 1);
+        add_filter('pre_update_option_active_plugins', [__CLASS__, 'protect_saved_plugins'], 1, 1);
+        add_action('update_option_active_plugins', [__CLASS__, 'sync_saved_plugins'], 1, 2);
         add_action('plugins_loaded', [__CLASS__, 'store_filter_data'], 1);
+    }
+
+    /**
+     * Put the restricted plugins back into a list that is about to be saved.
+     *
+     * Code that saves active_plugins (deactivate_plugins(), for example) starts
+     * from the filtered list, so without this every restricted plugin would be
+     * deactivated for good.
+     */
+    public static function protect_saved_plugins($new) {
+        if (!self::$filtered || !is_array($new)) {
+            return $new;
+        }
+
+        $hidden = array_diff(self::$original_plugins, self::$loaded_plugins);
+        if (empty($hidden)) {
+            return $new;
+        }
+
+        $out = [];
+        foreach (self::$original_plugins as $plugin_path) {
+            if (in_array($plugin_path, $new, true) || in_array($plugin_path, $hidden, true)) {
+                $out[] = $plugin_path;
+            }
+        }
+        // Newly activated plugins
+        foreach ($new as $plugin_path) {
+            if (!in_array($plugin_path, $out, true)) {
+                $out[] = $plugin_path;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Follow a saved change for the rest of the request. filter_plugins() answers
+     * from memory, so a second deactivation in the same request would otherwise
+     * start from the old list and bring the first plugin back.
+     */
+    public static function sync_saved_plugins($old, $new) {
+        if (!self::$filtered || !is_array($new)) {
+            return;
+        }
+
+        $hidden = array_diff(self::$original_plugins, self::$loaded_plugins);
+        self::$original_plugins = array_values($new);
+        self::$loaded_plugins = array_values(array_diff($new, $hidden));
     }
 
     /**
@@ -321,7 +453,7 @@ class SHYPDR_Early_Filter {
      *
      * Checks:
      * 1. URL lookup table (content-analyzed per-page requirements)
-     * 2. Restriction rules (keyword/URL matching)
+     * 2. Restriction rules (query keys, cookies, keyword/URL matching)
      * 3. Search query detection
      *
      * @return array Plugin slugs needed on this page
@@ -346,9 +478,13 @@ class SHYPDR_Early_Filter {
         // --- Source 1: Content-analyzed lookup table ---
         $lookup = self::get_lookup_table();
 
-        // Homepage detection
-        if (empty($slug) && (empty($uri) || $uri === '/')) {
-            foreach (['home', 'front-page', 'homepage', 'frontpage'] as $fp_slug) {
+        $segments = self::get_path_segments($uri);
+
+        // Homepage detection, including its /page/N/. 'front:' is a reserved key
+        // that cannot collide with a slug; the other names serve payloads written by
+        // 6.1.10 and older.
+        if (empty($segments) || ($segments[0] === 'page' && ctype_digit($segments[1] ?? ''))) {
+            foreach (['front:', 'home', 'front-page', 'homepage', 'frontpage'] as $fp_slug) {
                 if (isset($lookup[$fp_slug])) {
                     $needed = array_merge($needed, $lookup[$fp_slug]);
                 }
@@ -366,10 +502,34 @@ class SHYPDR_Early_Filter {
             $needed = array_merge($needed, $lookup[$path_key]);
         }
 
-        // --- Source 2: Restriction rules (keyword matching) ---
+        // Every segment and every leading path, because something can follow the
+        // page's own slug (/my-account/orders/, /landing/2/, /page/amp/). A false
+        // match only loads more.
+        $path = '';
+        foreach ($segments as $segment) {
+            $path = $path === '' ? $segment : $path . '/' . $segment;
+            foreach ([$segment, 'path:' . $path] as $key) {
+                if (isset($lookup[$key])) {
+                    $needed = array_merge($needed, $lookup[$key]);
+                }
+            }
+        }
+
+        // --- Source 2: Restriction rules (query keys, cookies, keywords) ---
         $rules = self::get_restriction_rules();
 
+        foreach (self::$default_signals as $ecosystem_slug => $signals) {
+            if (self::request_has_signal($signals)) {
+                $needed[] = $ecosystem_slug;
+            }
+        }
+
         foreach ($rules as $ecosystem_slug => $rule) {
+            if (is_array($rule) && self::request_has_signal($rule)) {
+                $needed[] = $ecosystem_slug;
+                continue;
+            }
+
             // Skip logged_in_only rules for logged-out users
             if (!empty($rule['logged_in_only']) && !self::is_user_logged_in_early()) {
                 continue;
@@ -392,6 +552,73 @@ class SHYPDR_Early_Filter {
         }
 
         return array_unique($needed);
+    }
+
+    /**
+     * Split a request path into segments the way post slugs are stored:
+     * lower-case (browsers send %D0, WordPress stores %d0), without a file
+     * extension, and without the index.php of PATHINFO permalinks.
+     *
+     * @param string $uri URI path without the query string
+     * @return array Non-empty segments
+     */
+    private static function get_path_segments($uri) {
+        $segments = [];
+        foreach (explode('/', strtolower($uri)) as $segment) {
+            if ($segment === '' || ($segment === 'index.php' && empty($segments))) {
+                continue;
+            }
+            foreach (['.html', '.htm', '.php'] as $extension) {
+                if (str_ends_with($segment, $extension)) {
+                    $segment = substr($segment, 0, -strlen($extension));
+                    break;
+                }
+            }
+            if ($segment !== '') {
+                $segments[] = $segment;
+            }
+        }
+        return $segments;
+    }
+
+    /**
+     * Check whether the request carries one of a rule's query keys, cookies or
+     * post type query vars (?post_type=product, ?product=blue-shirt).
+     *
+     * @param array $rule Rule or default signals
+     * @return bool
+     */
+    private static function request_has_signal(array $rule) {
+        // phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- Read-only plugin detection
+        foreach (['query_keys', 'post_types'] as $member) {
+            if (empty($rule[$member]) || !is_array($rule[$member])) {
+                continue;
+            }
+            foreach ($rule[$member] as $key) {
+                if (is_string($key) && (isset($_GET[$key]) || isset($_POST[$key]))) {
+                    return true;
+                }
+            }
+        }
+
+        if (isset($_GET['post_type']) && !empty($rule['post_types']) && is_array($rule['post_types'])) {
+            foreach ((array) $_GET['post_type'] as $post_type) {
+                if (in_array($post_type, $rule['post_types'], true)) {
+                    return true;
+                }
+            }
+        }
+
+        if (!empty($rule['cookies']) && is_array($rule['cookies'])) {
+            foreach ($rule['cookies'] as $name) {
+                if (is_string($name) && !empty($_COOKIE[$name])) {
+                    return true;
+                }
+            }
+        }
+        // phpcs:enable
+
+        return false;
     }
 
     /**

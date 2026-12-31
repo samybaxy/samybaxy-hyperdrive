@@ -138,16 +138,6 @@ class SHYPDR_Detection_Cache {
     }
 
     /**
-     * Clear content scan cache for specific post
-     *
-     * @param int $post_id Post ID
-     */
-    public static function clear_post_cache($post_id) {
-        delete_post_meta($post_id, '_shypdr_required_plugins');
-        delete_post_meta($post_id, '_shypdr_cache_time');
-    }
-
-    /**
      * Clear all content scan caches
      */
     public static function clear_all_content_cache() {
@@ -160,7 +150,8 @@ class SHYPDR_Detection_Cache {
                 '_shypdr_required_plugins',
                 '_shypdr_cache_time',
                 '_shypdr_analyzed_at',
-                '_shypdr_analyzed_modified'
+                '_shypdr_analyzed_modified',
+                '_shypdr_analyzed_hash'
              )"
         );
     }

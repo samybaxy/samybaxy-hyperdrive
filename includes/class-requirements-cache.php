@@ -31,6 +31,12 @@ class SHYPDR_Requirements_Cache {
     const LOOKUP_MAX_ENTRIES = 1500;
 
     /**
+     * Reserved lookup key for the front page, whose URL has no slug. Same style
+     * as the 'path:' and 'id:' keys; the colon cannot occur in a slug.
+     */
+    const FRONT_KEY = 'front:';
+
+    /**
      * Combined autoloaded payload consumed by the MU-loader. Replaces five
      * separate direct DB reads with one cached alloptions hit.
      */
@@ -143,6 +149,13 @@ class SHYPDR_Requirements_Cache {
         // Update the lookup table atomically.
         $table = get_option(self::LOOKUP_TABLE_OPTION, []);
 
+        // A slug entry that differs from what this post last stored belongs (also)
+        // to another post with the same slug: keep that post's plugins in it.
+        $for_slug = $required;
+        if (isset($table[$post->post_name]) && $table[$post->post_name] !== ($table['id:' . $post_id] ?? null)) {
+            $for_slug = array_values(array_unique(array_merge($table[$post->post_name], $required)));
+        }
+
         // Move-to-end semantics: drop any existing entries for this post
         // before re-inserting so this post becomes "most recent" in PHP's
         // insertion-ordered array.
@@ -151,7 +164,7 @@ class SHYPDR_Requirements_Cache {
             $table['id:' . $post_id]
         );
 
-        $table[$post->post_name] = $required;
+        $table[$post->post_name] = $for_slug;
         $table['id:' . $post_id] = $required;
 
         if ($post->post_type === 'page') {
@@ -161,6 +174,8 @@ class SHYPDR_Requirements_Cache {
                 $table['path:' . $path] = $required;
             }
         }
+
+        $table = self::update_front_entry($table, $post, $required);
 
         // FIFO eviction by insertion order — oldest entries fall off first.
         if (count($table) > self::LOOKUP_MAX_ENTRIES) {
@@ -178,29 +193,120 @@ class SHYPDR_Requirements_Cache {
      */
     public static function remove_post_requirements($post_id) {
         $post = get_post($post_id);
+        if (!$post || $post->post_type === 'revision') {
+            return false;
+        }
 
+        // Every indexed post has an 'id:' entry, so its absence covers the post
+        // types that are never indexed.
         $table = get_option(self::LOOKUP_TABLE_OPTION, []);
+        $id_key = 'id:' . $post_id;
+        if (!isset($table[$id_key])) {
+            return false;
+        }
 
-        // Remove by slug
-        if ($post && !empty($post->post_name)) {
+        // Remove by slug, unless the entry also serves another post (see
+        // update_post_requirements()).
+        if (isset($table[$post->post_name]) && $table[$post->post_name] === $table[$id_key]) {
             unset($table[$post->post_name]);
         }
 
-        // Remove by ID
-        unset($table['id:' . $post_id]);
-
-        // Remove path entries
-        foreach ($table as $key => $value) {
-            if (strpos($key, 'path:') === 0) {
-                // Check if this path entry belongs to this post
-                $path = substr($key, 5);
-                $page_id = url_to_postid('/' . $path);
-                if ($page_id === $post_id) {
-                    unset($table[$key]);
-                }
-            }
+        // Remove by path
+        if ($post->post_type === 'page') {
+            unset($table['path:' . get_page_uri($post)]);
         }
 
+        // Remove by ID
+        unset($table[$id_key]);
+
+        return update_option(self::LOOKUP_TABLE_OPTION, $table, false);
+    }
+
+    /**
+     * Posts whose content the front page shows: the static front page, or the
+     * sticky posts and the newest posts. Twice the number shown is used, because
+     * older posts move up when one is unpublished.
+     *
+     * @return array Post IDs
+     */
+    private static function get_front_post_ids() {
+        if (get_option('show_on_front') === 'page') {
+            return array_filter([(int) get_option('page_on_front')]);
+        }
+
+        return array_unique(array_merge(
+            array_map('intval', (array) get_option('sticky_posts', [])),
+            array_map('intval', get_posts([
+                'post_type'   => 'post',
+                'post_status' => 'publish',
+                'numberposts' => 2 * max(1, (int) get_option('posts_per_page', 10)),
+                'fields'      => 'ids',
+            ]))
+        ));
+    }
+
+    /**
+     * Store the front page entry as the last (most recent) one, so that the size
+     * cap drops it last.
+     *
+     * @param array $table Lookup table
+     * @param array $required Required plugins
+     * @return array
+     */
+    private static function set_front_entry(array $table, array $required) {
+        unset($table[self::FRONT_KEY]);
+        if (!empty($required)) {
+            $table[self::FRONT_KEY] = array_values(array_unique($required));
+        }
+        return $table;
+    }
+
+    /**
+     * Compute the front page entry from scratch.
+     *
+     * @param array $table Lookup table
+     * @return array
+     */
+    private static function build_front_entry(array $table) {
+        $required = [];
+        foreach (self::get_front_post_ids() as $post_id) {
+            $required = array_merge($required, $table['id:' . $post_id] ?? SHYPDR_Content_Analyzer::analyze_post($post_id));
+        }
+        return self::set_front_entry($table, $required);
+    }
+
+    /**
+     * Bring the front page entry up to date after one post was saved, without
+     * analyzing any other post. On a "latest posts" front page this only adds;
+     * the next rebuild drops what is no longer needed.
+     *
+     * @param array   $table Lookup table
+     * @param WP_Post $post Saved post
+     * @param array   $required Plugins the saved post requires
+     * @return array
+     */
+    private static function update_front_entry(array $table, $post, array $required) {
+        $front = $table[self::FRONT_KEY] ?? [];
+
+        if (get_option('show_on_front') === 'page') {
+            if ((int) get_option('page_on_front') === (int) $post->ID) {
+                $front = $required;
+            }
+        } elseif ($post->post_type === 'post' && !empty($required) && in_array((int) $post->ID, self::get_front_post_ids(), true)) {
+            $front = array_merge($front, $required);
+        }
+
+        return self::set_front_entry($table, $front);
+    }
+
+    /**
+     * Refresh only the front page entry, after a change of the settings that
+     * decide what the front page shows.
+     *
+     * @return bool Success
+     */
+    public static function refresh_front_entry() {
+        $table = self::build_front_entry(get_option(self::LOOKUP_TABLE_OPTION, []));
         return update_option(self::LOOKUP_TABLE_OPTION, $table, false);
     }
 
@@ -272,6 +378,8 @@ class SHYPDR_Requirements_Cache {
                 }
             }
         }
+
+        $table = self::build_front_entry($table);
 
         // Final safety cap — if we somehow over-shot (e.g., explicit Woo
         // pages pushed past the limit), trim from the front.
@@ -373,6 +481,8 @@ class SHYPDR_Requirements_Cache {
         $payload = [
             'v'            => self::MU_PAYLOAD_VERSION,
             'enabled'      => (bool) get_option('shypdr_enabled', false),
+            // Plain permalinks: the loader cannot judge ?p=12 and skips filtering.
+            'plain'        => '' === get_option('permalink_structure', null),
             'restrictable' => get_option(self::RESTRICTABLE_OPTION, []),
             'rules'        => get_option(self::RESTRICTION_RULES_OPTION, []),
             'lookup'       => get_option(self::LOOKUP_TABLE_OPTION, []),

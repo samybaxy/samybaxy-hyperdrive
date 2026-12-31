@@ -4,7 +4,7 @@ Donate link: https://github.com/samybaxy/samybaxy-hyperdrive/blob/main/DONATE.md
 Tags: performance, optimization, speed, caching, conditional-loading
 Requires at least: 6.4
 Tested up to: 6.9
-Stable tag: 6.1.10
+Stable tag: 6.1.11
 Requires PHP: 8.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -14,7 +14,7 @@ Load only essential plugins per page for 65-75% faster WordPress sites through i
 == Description ==
 
 **Status:** Production Ready
-**Current Version:** 6.1.10
+**Current Version:** 6.1.11
 
 Samybaxy's Hyperdrive makes WordPress sites **65-75% faster** by intelligently loading only the plugins needed for each page.
 
@@ -326,7 +326,7 @@ Yes! Go to Settings > Samybaxy's Hyperdrive > Essential Plugins tab to customize
 
 = Does it work with multisite? =
 
-Yes, the plugin supports WordPress multisite installations.
+Not yet. On a multisite network the plugin can be active, but it does not filter anything: every plugin loads as usual.
 
 == Screenshots ==
 
@@ -339,6 +339,20 @@ Yes, the plugin supports WordPress multisite installations.
 7. GTMetrix score for Dev environment running Optimization with NitroPack and HyperDrive on WPEngine Host.
 
 == Changelog ==
+
+= 6.1.11 - December 31, 2026 =
+* 🐛 **Fixed: restricted plugins could be deactivated for good.** If another plugin saved the active-plugins list on a page where Hyperdrive was hiding plugins, the shortened list was stored. Hidden plugins are now put back before saving.
+* 🐛 **Fixed: links that work through a query string lost their plugin.** WooCommerce download, add-to-cart, order-again and pay-for-order links, AffiliateWP `?ref=` links and LearnPress `lp-ajax` requests now load the plugin they need on any page. So do visitors with items in their cart.
+* 🐛 **Fixed: sitemaps, feeds, previews and page-builder editors** now always load every plugin.
+* 🐛 **Fixed: pages whose requirements were known but not found.** The home page, pages with something after their slug (`/my-account/orders/`, `/page/2/`), non-Latin slugs, `.html` permalinks and plain permalinks are now recognised.
+* 🐛 **Fixed: the per-page index went stale.** Block-editor, scheduled and WP-CLI saves are now recorded, a second save within 60 seconds is no longer skipped, and changing plugins no longer empties the index.
+* 🐛 **Fixed: the MU-loader file now updates itself after a background auto-update**, without waiting for someone to open wp-admin.
+* 🐛 **Fixed: a possible fatal error on the settings page** right after the MU-loader was installed.
+* 🔒 **Security: the optional runtime log** no longer records query strings, uses a random file name, and turns itself off after 7 days. Old log files are deleted on update.
+* 🔒 **Security: MU-loader installation errors** now show fixed messages only.
+* ⚡ **Faster saves and deletes.** Deleting a post no longer looks up every indexed page.
+* ➕ **Added: `define('SHYPDR_DISABLE', true);`** in `wp-config.php` turns filtering off. `SHYPDR_BYPASS_QUERY_KEYS` adds your own query keys that skip filtering.
+* ℹ️ **Multisite:** Hyperdrive no longer filters on multisite networks, where it could load the wrong plugin list.
 
 = 6.1.10 - December 31, 2026 =
 * 🐛 **Fixed: WooCommerce payment callbacks could be filtered.** Payment gateways that confirm payments through WooCommerce's `wc-api` endpoint (`/?wc-api=...` or `/wc-api/.../`) could reach the site while WooCommerce was restricted on that URL, so the callback was never handled and no error was shown. Both forms now bypass filtering, the same way `wc-ajax` requests already do.
@@ -575,6 +589,9 @@ On sites with 100+ active plugins, the activation handler did synchronous file I
 * ✨ New: Admin settings page for configuration
 
 == Upgrade Notice ==
+
+= 6.1.11 =
+Fixes several cases where a needed plugin was not loaded or could be deactivated, and secures the optional runtime log. Recommended for all users.
 
 = 6.1.10 =
 Fixes WooCommerce payment gateway callbacks (wc-api) being missed on some sites. Recommended for all WooCommerce stores.

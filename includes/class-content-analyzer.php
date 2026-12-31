@@ -622,6 +622,28 @@ class SHYPDR_Content_Analyzer {
     }
 
     /**
+     * Active plugin slugs and their spelling variations, built once per request
+     *
+     * @var array|null
+     */
+    private static $active_plugins_cache = null;
+
+    /**
+     * Active plugin paths, including the ones the MU-loader hid from this request.
+     *
+     * Posts can be saved on a filtered front-end request, where the active_plugins
+     * option is shortened. Analyzing against that list would record a page as not
+     * needing a plugin that it does need.
+     *
+     * @return array
+     */
+    public static function get_active_plugin_paths() {
+        $active = (array) get_option('active_plugins', []);
+        $original = $GLOBALS['shypdr_mu_filter_data']['original_plugins'] ?? [];
+        return array_values(array_unique(array_merge($active, (array) $original)));
+    }
+
+    /**
      * Intelligently discover which plugin provides a widget
      * Uses prefix matching against active plugins
      *
@@ -629,20 +651,19 @@ class SHYPDR_Content_Analyzer {
      * @return string|null Plugin slug or null if not found
      */
     private static function discover_plugin_from_widget($widget_type) {
-        static $active_plugins_cache = null;
-
         // Get active plugins list (cached)
-        if ($active_plugins_cache === null) {
+        if (self::$active_plugins_cache === null) {
             $active_plugins_cache = [];
-            $active = get_option('active_plugins', []);
-            foreach ($active as $plugin_path) {
+            foreach (self::get_active_plugin_paths() as $plugin_path) {
                 $slug = explode('/', $plugin_path)[0];
                 $active_plugins_cache[$slug] = $slug;
                 // Also store variations
                 $active_plugins_cache[str_replace('-', '_', $slug)] = $slug;
                 $active_plugins_cache[str_replace('_', '-', $slug)] = $slug;
             }
+            self::$active_plugins_cache = $active_plugins_cache;
         }
+        $active_plugins_cache = self::$active_plugins_cache;
 
         // Normalize widget type
         $widget_lower = strtolower($widget_type);

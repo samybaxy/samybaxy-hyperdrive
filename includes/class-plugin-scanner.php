@@ -400,25 +400,34 @@ class SHYPDR_Plugin_Scanner {
     /**
      * Known heavy ecosystems — parent slug => URL keywords that trigger loading.
      * Children are resolved via the dependency map automatically.
+     *
+     * 'query_keys' and 'cookies' trigger loading on any path. The MU-loader has
+     * its own copy of the ones listed here ($default_signals), so that they work
+     * with a payload written before they existed. Keep the two in step.
      */
     private static $heavy_ecosystems = [
         'woocommerce' => [
             'keywords' => ['shop', 'product', 'products', 'cart', 'checkout', 'my-account', 'order-received', 'order-pay'],
+            'query_keys' => ['add-to-cart', 'download_file', 'remove_item', 'undo_item', 'order_again', 'pay_for_order', 'product_cat', 'product_tag'],
+            'cookies' => ['woocommerce_items_in_cart'],
             'post_types' => ['product', 'shop_order', 'shop_coupon', 'product_variation'],
             'logged_in_only' => false,
         ],
         'learnpress' => [
             'keywords' => ['courses', 'course', 'lessons', 'lesson', 'quiz', 'quizzes', 'instructor', 'become-instructor'],
+            'query_keys' => ['lp-ajax'],
             'post_types' => ['lp_course', 'lp_lesson', 'lp_quiz', 'lp_question', 'lp_order'],
             'logged_in_only' => false,
         ],
         'affiliatewp' => [
             'keywords' => ['affiliate', 'affiliates', 'referral', 'partner', 'partner-dashboard'],
+            'query_keys' => ['ref'],
             'post_types' => ['affiliate'],
             'logged_in_only' => false,
         ],
         'affiliate-wp' => [
             'keywords' => ['affiliate', 'affiliates', 'referral', 'partner', 'partner-dashboard'],
+            'query_keys' => ['ref'],
             'post_types' => ['affiliate'],
             'logged_in_only' => false,
         ],
@@ -618,8 +627,15 @@ class SHYPDR_Plugin_Scanner {
                 // Get shortcodes that map to this ecosystem
                 $shortcodes = self::get_shortcodes_for_plugin($parent);
 
+                $query_keys = $rule['query_keys'] ?? [];
+                if ($parent === 'affiliatewp' || $parent === 'affiliate-wp') {
+                    $query_keys = array_values(array_unique(array_merge($query_keys, self::get_affiliate_referral_keys())));
+                }
+
                 $rules[$parent] = [
                     'keywords' => $rule['keywords'],
+                    'query_keys' => $query_keys,
+                    'cookies' => $rule['cookies'] ?? [],
                     'post_types' => $rule['post_types'],
                     'shortcodes' => $shortcodes,
                     'logged_in_only' => $rule['logged_in_only'],
@@ -631,6 +647,17 @@ class SHYPDR_Plugin_Scanner {
         $rules = apply_filters('shypdr_restriction_rules', $rules);
 
         return $rules;
+    }
+
+    /**
+     * Query variable AffiliateWP uses in referral links (?ref=12 by default).
+     *
+     * @return array
+     */
+    private static function get_affiliate_referral_keys() {
+        $settings = get_option('affwp_settings', []);
+        $custom = is_array($settings) ? ($settings['referral_var'] ?? '') : '';
+        return is_string($custom) && $custom !== '' ? [$custom] : [];
     }
 
     /**

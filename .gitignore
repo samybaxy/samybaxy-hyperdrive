@@ -33,3 +33,6 @@ node_modules/
 
 # Composer dependencies (if any)
 vendor/
+
+# PHPUnit phar downloaded by tests/run.sh
+tests/bin/
