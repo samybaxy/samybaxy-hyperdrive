@@ -12,6 +12,19 @@ final class SaveHooksTest extends UnitTestCase {
         $this->assertNotContains('register_admin_menu', hooked('admin_menu'));
     }
 
+    public function test_plugins_switched_outside_the_admin_queue_a_rebuild() {
+        $this->boot(['woocommerce/woocommerce.php'], false); // WP-CLI
+        foreach (['activated_plugin', 'deactivated_plugin'] as $hook) {
+            $this->assertCount(1, hooked($hook));
+            $GLOBALS['CRON'] = [];
+            do_action($hook, 'x/x.php', false);
+            $this->assertArrayHasKey('shypdr_deferred_rebuild', $GLOBALS['CRON']);
+        }
+        $this->setUp();
+        $this->boot();
+        $this->assertCount(1, hooked('activated_plugin'));
+    }
+
     public function test_b10_hooks_are_registered_once_in_the_admin() {
         $this->boot();
         $this->assertSame(['analyze_post_requirements'], hooked('save_post'));

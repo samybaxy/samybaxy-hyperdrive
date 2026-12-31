@@ -59,7 +59,9 @@ function shypdr_maybe_rebuild_mu_payload($option) {
         'shypdr_url_requirements',
         'shypdr_dependency_map',
         'shypdr_sitewide_plugins',
+        'shypdr_index_status',
         'permalink_structure',
+        'home',
     ];
 
     if (!in_array($option, $sources, true)) {
@@ -86,6 +88,25 @@ function shypdr_maybe_refresh_front_entry($option) {
 }
 add_action('updated_option', 'shypdr_maybe_refresh_front_entry', 10, 1);
 add_action('added_option', 'shypdr_maybe_refresh_front_entry', 10, 1);
+
+/**
+ * Schedule a rebuild when a setting changes that decides which addresses belong
+ * to which plugin: permalinks, the WooCommerce pages and account endpoints, and
+ * the AffiliateWP referral variable.
+ *
+ * @param string $option Option name that triggered the hook.
+ */
+function shypdr_maybe_schedule_rebuild($option) {
+    $relevant = $option === 'permalink_structure' || $option === 'affwp_settings' ||
+        (strpos($option, 'woocommerce_') === 0 &&
+            ($option === 'woocommerce_permalinks' || str_ends_with($option, '_page_id') || str_ends_with($option, '_endpoint')));
+
+    if ($relevant && get_option('shypdr_enabled', false) && !wp_next_scheduled('shypdr_deferred_rebuild')) {
+        wp_schedule_single_event(time() + 15, 'shypdr_deferred_rebuild');
+    }
+}
+add_action('updated_option', 'shypdr_maybe_schedule_rebuild', 10, 1);
+add_action('added_option', 'shypdr_maybe_schedule_rebuild', 10, 1);
 
 /**
  * Purge any active page-cache plugin when Hyperdrive's filtering CONFIG
@@ -212,9 +233,9 @@ function shypdr_activation_handler() {
     );
     $active_count = count((array) get_option('active_plugins', []));
 
-    if ($template_count < 50 && $active_count < 100 && function_exists('shypdr_run_full_rebuild')) {
-        shypdr_run_full_rebuild(true);
-        delete_option('shypdr_needs_setup');
+    if ($template_count < 50 && $active_count < 100) {
+        // What does not fit in the time is finished by cron.
+        shypdr_run_full_rebuild(true, 10);
         return;
     }
 
@@ -234,17 +255,15 @@ function shypdr_activation_handler() {
  * Safe to re-run; each rebuilder is idempotent.
  */
 function shypdr_run_deferred_initial_scan() {
-    if (function_exists('shypdr_run_full_rebuild')) {
-        shypdr_run_full_rebuild(true);
-    }
-    delete_option('shypdr_needs_setup');
+    shypdr_run_full_rebuild(true);
 }
-add_action('shypdr_deferred_initial_scan', 'shypdr_run_deferred_initial_scan');
+add_action('shypdr_deferred_initial_scan', 'shypdr_run_deferred_initial_scan', 10, 0);
 
 /**
  * Shared deferred rebuild used for:
  * - Plugin activation/deactivation (handle_plugin_change)
  * - Version upgrades (shypdr_check_version_upgrade)
+ * - The daily refresh (shypdr_periodic_rebuild)
  *
  * Thin wrapper around shypdr_run_full_rebuild() to keep all rebuild paths
  * (manual button, activation cron, plugin-change cron, upgrade cron) in
@@ -254,30 +273,74 @@ add_action('shypdr_deferred_initial_scan', 'shypdr_run_deferred_initial_scan');
  * save_post slowly refilled it (or the user clicked Rebuild Now).
  */
 function shypdr_run_deferred_rebuild() {
-    if (function_exists('shypdr_run_full_rebuild')) {
-        shypdr_run_full_rebuild(true);
+    shypdr_run_full_rebuild(true);
+}
+add_action('shypdr_deferred_rebuild', 'shypdr_run_deferred_rebuild', 10, 0);
+add_action('shypdr_periodic_rebuild', 'shypdr_run_deferred_rebuild', 10, 0);
+
+/**
+ * Cron handler: carry on with an index build that ran out of time.
+ *
+ * @param float $seconds Time to spend.
+ */
+function shypdr_continue_index_build($seconds = 20) {
+    if (shypdr_is_request_filtered()) {
+        if (!wp_next_scheduled('shypdr_continue_index')) {
+            wp_schedule_single_event(time() + 300, 'shypdr_continue_index');
+        }
+        return;
+    }
+    if (function_exists('wp_raise_memory_limit')) {
+        wp_raise_memory_limit('admin');
+    }
+    if (function_exists('set_time_limit')) {
+        @set_time_limit(120);
+    }
+    // The process that holds the lock clears this event when it completes the build
+    if (SHYPDR_Requirements_Cache::run_index_build($seconds, false) === 'locked' && !wp_next_scheduled('shypdr_continue_index')) {
+        wp_schedule_single_event(time() + 300, 'shypdr_continue_index');
     }
 }
-add_action('shypdr_deferred_rebuild', 'shypdr_run_deferred_rebuild');
+add_action('shypdr_continue_index', 'shypdr_continue_index_build', 10, 0);
+
+/**
+ * Whether the MU-loader left plugins out of this request. Nothing may be rebuilt
+ * then: their post types are not registered, and active_plugins is shortened.
+ * Happens with ALTERNATE_WP_CRON, which runs events inside front-end requests.
+ *
+ * @return bool
+ */
+function shypdr_is_request_filtered() {
+    return !empty($GLOBALS['shypdr_mu_filter_data']['filtered_count']);
+}
 
 /**
  * Cron handler: rebuild the site-wide plugins set.
  *
  * Triggered on edits to elementor_library templates (header, footer, etc.).
+ * Then rebuilds the per-page index too, because a template also counts for the
+ * posts that it is displayed for and the pages that embed it.
  * Fires from a debounced wp_schedule_single_event so multiple edits within
  * a few seconds coalesce into one rebuild.
  *
  * @since 6.1.7
  */
 function shypdr_run_sitewide_rebuild() {
+    if (shypdr_is_request_filtered()) {
+        if (!wp_next_scheduled('shypdr_rebuild_sitewide')) {
+            wp_schedule_single_event(time() + 300, 'shypdr_rebuild_sitewide');
+        }
+        return;
+    }
     if (function_exists('set_time_limit')) {
         @set_time_limit(60);
     }
     try {
-        if (class_exists('SHYPDR_Requirements_Cache')) {
-            SHYPDR_Requirements_Cache::rebuild_sitewide_plugins();
-            SHYPDR_Requirements_Cache::write_mu_payload();
-            SHYPDR_Requirements_Cache::mark_rebuild_completed();
+        SHYPDR_Content_Analyzer::flush_templates();
+        SHYPDR_Requirements_Cache::rebuild_sitewide_plugins();
+        SHYPDR_Requirements_Cache::write_mu_payload();
+        if (SHYPDR_Requirements_Cache::run_index_build(20) === 'locked' && !wp_next_scheduled('shypdr_rebuild_sitewide')) {
+            wp_schedule_single_event(time() + 60, 'shypdr_rebuild_sitewide');
         }
     } catch (\Throwable $e) {
         if (defined('WP_DEBUG') && WP_DEBUG) {
@@ -285,25 +348,32 @@ function shypdr_run_sitewide_rebuild() {
         }
     }
 }
-add_action('shypdr_rebuild_sitewide', 'shypdr_run_sitewide_rebuild');
+add_action('shypdr_rebuild_sitewide', 'shypdr_run_sitewide_rebuild', 10, 0);
 
 /**
- * Synchronous rebuild of every cached data source the MU-loader needs.
- * Shared body between the cron handlers and the admin_init safety net.
+ * Rebuild of every cached data source the MU-loader needs.
+ * Shared body between the cron handlers, the "Rebuild Now" button and the
+ * admin_init safety net.
  *
- * Each step is wrapped so one failure doesn't break the others. Stamps a
- * "last rebuild" timestamp on success so the safety net knows the data
- * is fresh.
+ * Each step is wrapped so one failure doesn't break the others. The per-page
+ * index is built last. On a large site it does not fit in one request: cron
+ * then finishes it, and the index in use stays until that is done.
  *
  * @since 6.1.8
- * @param bool $include_heavy Whether to rebuild the (slower) dependency
- *                            map and restrictable set. When false, only
- *                            the sitewide-plugins rebuild + payload write
- *                            run — cheap enough for inline admin_init.
+ * @param bool  $include_heavy Whether to rebuild the dependency map, the
+ *                             restrictable set and the per-page index. When
+ *                             false, only the sitewide-plugins rebuild + payload
+ *                             write run — cheap enough for inline admin_init.
+ * @param float $seconds       Time to spend on the per-page index.
  * @return array Result counts for each step.
  */
-function shypdr_run_full_rebuild($include_heavy = true) {
+function shypdr_run_full_rebuild($include_heavy = true, $seconds = 20) {
     $results = [];
+
+    if (shypdr_is_request_filtered()) {
+        shypdr_reschedule_rebuild(300);
+        return ['lookup' => __('error: some plugins are not loaded in this request; trying again in the background', 'samybaxy-hyperdrive')];
+    }
 
     if (function_exists('wp_raise_memory_limit')) {
         wp_raise_memory_limit('admin');
@@ -312,69 +382,89 @@ function shypdr_run_full_rebuild($include_heavy = true) {
         @set_time_limit(120);
     }
 
-    if ($include_heavy) {
+    if (!$include_heavy) {
+        return shypdr_run_light_rebuild();
+    }
+
+    if (!SHYPDR_Requirements_Cache::acquire_lock()) {
+        shypdr_reschedule_rebuild(60);
+        return ['lookup' => __('another rebuild is running; this one follows in the background', 'samybaxy-hyperdrive')];
+    }
+
+    try {
         try {
-            if (class_exists('SHYPDR_Dependency_Detector')) {
-                SHYPDR_Dependency_Detector::rebuild_dependency_map();
-                $results['dependency_map'] = 'ok';
-            }
+            SHYPDR_Dependency_Detector::rebuild_dependency_map();
+            $results['dependency_map'] = 'ok';
         } catch (\Throwable $e) {
             $results['dependency_map'] = 'error: ' . $e->getMessage();
         }
 
         try {
-            if (class_exists('SHYPDR_Plugin_Scanner')) {
-                SHYPDR_Plugin_Scanner::rebuild_restrictable_data();
-                $results['restrictable'] = 'ok';
-            }
+            SHYPDR_Plugin_Scanner::rebuild_restrictable_data();
+            $results['restrictable'] = 'ok';
         } catch (\Throwable $e) {
             $results['restrictable'] = 'error: ' . $e->getMessage();
         }
-    }
 
-    try {
-        if (class_exists('SHYPDR_Requirements_Cache')) {
-            $count = SHYPDR_Requirements_Cache::rebuild_sitewide_plugins();
-            $results['sitewide'] = $count;
+        $no_errors = !in_array(false, array_map(function ($result) {
+            return $result === 'ok';
+        }, $results), true);
+
+        // Per-URL requirements lookup. Re-analyzes published posts of every public
+        // type for shortcodes, blocks, Elementor widgets, and templates, and brings
+        // the site-wide set along. Bounded by LOOKUP_MAX_ENTRIES so the resulting
+        // option stays within the autoload budget on large sites.
+        try {
+            if (SHYPDR_Requirements_Cache::run_index_build($seconds, true, $no_errors) === 'done') {
+                $status = SHYPDR_Requirements_Cache::get_index_status();
+                $results['lookup'] = $status['posts'];
+                $results['sitewide'] = count(SHYPDR_Requirements_Cache::get_sitewide_plugins());
+            } else {
+                $results['lookup'] = __('continues in the background', 'samybaxy-hyperdrive');
+            }
+        } catch (\Throwable $e) {
+            $results['lookup'] = 'error: ' . $e->getMessage();
         }
-    } catch (\Throwable $e) {
-        $results['sitewide'] = 'error: ' . $e->getMessage();
-    }
 
-    // Per-URL requirements lookup. Re-analyzes published posts/pages/products
-    // for shortcodes, blocks, Elementor widgets, and page templates. Bounded
-    // by LOOKUP_MAX_ENTRIES so the resulting option stays within the
-    // autoload budget on large sites.
-    try {
-        if (class_exists('SHYPDR_Requirements_Cache')) {
-            $results['lookup'] = SHYPDR_Requirements_Cache::rebuild_lookup_table();
-        }
-    } catch (\Throwable $e) {
-        $results['lookup'] = 'error: ' . $e->getMessage();
-    }
-
-    try {
-        if (class_exists('SHYPDR_Requirements_Cache')) {
+        try {
             SHYPDR_Requirements_Cache::write_mu_payload();
-            SHYPDR_Requirements_Cache::mark_rebuild_completed();
             $results['payload'] = 'ok';
+        } catch (\Throwable $e) {
+            $results['payload'] = 'error: ' . $e->getMessage();
         }
-    } catch (\Throwable $e) {
-        $results['payload'] = 'error: ' . $e->getMessage();
-    }
-
-    // A full rebuild that succeeded is the setup shypdr_needs_setup waits for,
-    // whichever way it was started.
-    if ($include_heavy) {
-        $failed = array_filter($results, function ($result) {
-            return is_string($result) && strpos($result, 'error: ') === 0;
-        });
-        if (empty($failed)) {
-            delete_option('shypdr_needs_setup');
-        }
+    } finally {
+        SHYPDR_Requirements_Cache::release_lock();
     }
 
     return $results;
+}
+
+/**
+ * The part of a rebuild that is cheap enough for an admin page load. Does not
+ * count as a rebuild for the "last rebuild" time.
+ *
+ * @return array Result counts for each step.
+ */
+function shypdr_run_light_rebuild() {
+    try {
+        $results = ['sitewide' => SHYPDR_Requirements_Cache::rebuild_sitewide_plugins()];
+        SHYPDR_Requirements_Cache::write_mu_payload();
+        $results['payload'] = 'ok';
+        return $results;
+    } catch (\Throwable $e) {
+        return ['sitewide' => 'error: ' . $e->getMessage()];
+    }
+}
+
+/**
+ * Queue a full rebuild, unless one is queued already.
+ *
+ * @param int $delay Seconds from now.
+ */
+function shypdr_reschedule_rebuild($delay) {
+    if (!wp_next_scheduled('shypdr_deferred_rebuild')) {
+        wp_schedule_single_event(time() + $delay, 'shypdr_deferred_rebuild');
+    }
 }
 
 /**
@@ -382,21 +472,15 @@ function shypdr_run_full_rebuild($include_heavy = true) {
  *
  * WP-Cron on WP Engine (and other hosts) is traffic-dependent: scheduled
  * events can sit in the queue for hours without firing. When that happens,
- * users see stale or empty Hyperdrive data — most visibly, header widgets
+ * data the MU-loader needs can be missing — most visibly, header widgets
  * (menu cart) rendering empty because the sitewide-plugins set was never
  * built.
  *
- * This safety net runs on admin_init for users who can edit plugins. It
- * only kicks in when:
- *   - Hyperdrive is enabled
- *   - SHYPDR_Requirements_Cache::is_payload_stale() returns true
- *
- * The rebuild itself is cheap (sitewide-plugins scan + payload write,
- * ~50-200ms on a 100-template site). Heavy work (dependency map,
- * restrictable scan) is excluded so we don't slow admin page loads.
- *
- * Sets a transient-backed admin notice once per stale recovery so the
- * user knows it happened.
+ * This safety net runs on admin_init for users who can edit plugins, when
+ * Hyperdrive is enabled. It keeps the daily refresh scheduled and fills in the
+ * cheap data (sitewide plugins, payload) when it is missing. Scanning plugins and
+ * posts takes too long for a page load: that is queued, and a notice with a
+ * button is shown until it has happened (shypdr_missing_data_notice()).
  *
  * @since 6.1.8
  */
@@ -407,9 +491,11 @@ function shypdr_admin_init_safety_net() {
     if (!get_option('shypdr_enabled', false)) {
         return;
     }
-    if (!class_exists('SHYPDR_Requirements_Cache')) {
-        return;
+
+    if (!wp_next_scheduled('shypdr_periodic_rebuild')) {
+        wp_schedule_event(time() + DAY_IN_SECONDS, 'daily', 'shypdr_periodic_rebuild');
     }
+
     if (!SHYPDR_Requirements_Cache::is_payload_stale()) {
         return;
     }
@@ -422,32 +508,37 @@ function shypdr_admin_init_safety_net() {
     }
     set_transient('shypdr_safety_net_last_attempt', time(), 600);
 
-    shypdr_run_full_rebuild(false);
-
-    // Surface a one-shot admin notice so the user understands why the
-    // first admin page after deploy was slightly slower than usual.
-    set_transient('shypdr_safety_net_notice', 1, 60);
+    if (SHYPDR_Requirements_Cache::needs_full_rebuild()) {
+        shypdr_reschedule_rebuild(15);
+    }
+    if (false === get_option('shypdr_sitewide_plugins', false) || false === get_option('shypdr_mu_payload', false)) {
+        shypdr_run_full_rebuild(false);
+    }
 }
 add_action('admin_init', 'shypdr_admin_init_safety_net', 99);
 
 /**
- * Render the safety-net notice once.
- *
- * @since 6.1.8
+ * Say that data is missing until a full rebuild has completed.
  */
-function shypdr_safety_net_notice() {
-    if (!get_transient('shypdr_safety_net_notice')) {
+function shypdr_missing_data_notice() {
+    if (!current_user_can('manage_options') || !get_option('shypdr_enabled', false) || !SHYPDR_Requirements_Cache::needs_full_rebuild()) {
         return;
     }
-    delete_transient('shypdr_safety_net_notice');
-    if (!current_user_can('activate_plugins')) {
-        return;
-    }
-    echo '<div class="notice notice-info is-dismissible"><p><strong>Hyperdrive:</strong> ';
-    esc_html_e('Detected stale data — rebuilt the site-wide plugin set inline (WP-Cron appears to have skipped the scheduled rebuild). No action needed.', 'samybaxy-hyperdrive');
-    echo '</p></div>';
+    ?>
+    <div class="notice notice-warning">
+        <form method="post" action="<?php echo esc_url( admin_url( 'options-general.php?page=shypdr-settings' ) ); ?>">
+            <p>
+                <strong><?php esc_html_e( 'Samybaxy\'s Hyperdrive:', 'samybaxy-hyperdrive' ); ?></strong>
+                <?php esc_html_e( 'Your plugins and pages have not been scanned by this version yet. A scan is scheduled in the background. If this notice stays, start it here.', 'samybaxy-hyperdrive' ); ?>
+                <input type="hidden" name="shypdr_action" value="rebuild_all" />
+                <?php wp_nonce_field( 'shypdr_rebuild_all_action', 'shypdr_rebuild_all_nonce' ); ?>
+                <button type="submit" class="button button-primary"><?php esc_html_e( 'Rebuild Now', 'samybaxy-hyperdrive' ); ?></button>
+            </p>
+        </form>
+    </div>
+    <?php
 }
-add_action('admin_notices', 'shypdr_safety_net_notice');
+add_action('admin_notices', 'shypdr_missing_data_notice');
 
 /**
  * Check for plugin version upgrade.
@@ -614,6 +705,18 @@ function shypdr_is_mu_loader_active() {
 }
 
 /**
+ * Why the MU-loader does not filter on this site although it is in place.
+ *
+ * @return string 'constant' (SHYPDR_DISABLE), 'multisite', or ''
+ */
+function shypdr_get_filtering_blocker() {
+    if (defined('SHYPDR_DISABLE') && SHYPDR_DISABLE) {
+        return 'constant';
+    }
+    return is_multisite() ? 'multisite' : '';
+}
+
+/**
  * Get MU-loader filter data
  *
  * @return array|null Filter data or null if not available
@@ -710,6 +813,10 @@ function shypdr_deactivation_handler() {
     wp_clear_scheduled_hook('shypdr_deferred_initial_scan');
     wp_clear_scheduled_hook('shypdr_deferred_rebuild');
     wp_clear_scheduled_hook('shypdr_rebuild_sitewide');
+    wp_clear_scheduled_hook('shypdr_continue_index');
+    wp_clear_scheduled_hook('shypdr_periodic_rebuild');
+    delete_option('shypdr_index_build');
+    delete_option('shypdr_rebuild_lock');
 
     // Clear all caches on deactivation
     if (class_exists('SHYPDR_Detection_Cache')) {
@@ -753,6 +860,7 @@ function shypdr_uninstall_handler() {
     delete_option('shypdr_runtime_logging_since');
     delete_option('shypdr_runtime_log_suffix');
     delete_option('shypdr_essential_plugins');
+    delete_option('shypdr_essential_confirmed');
     delete_option('shypdr_plugin_analysis');
     delete_option('shypdr_scan_completed');
     delete_option('shypdr_needs_setup');
@@ -767,6 +875,11 @@ function shypdr_uninstall_handler() {
     delete_option('shypdr_mu_payload');
     delete_option('shypdr_sitewide_plugins');
     delete_option('shypdr_last_rebuild_at');
+    delete_option('shypdr_data_version');
+    delete_option('shypdr_index_status');
+    delete_option('shypdr_index_build');
+    delete_option('shypdr_uncovered_plugins');
+    delete_option('shypdr_rebuild_lock');
     delete_transient('shypdr_safety_net_last_attempt');
     delete_transient('shypdr_safety_net_notice');
     delete_transient('shypdr_last_manual_rebuild');
@@ -811,9 +924,8 @@ function shypdr_first_time_setup() {
     }
 
     // CRITICAL: do NOT run heavy plugin scanning here. On a large site
-    // (150+ plugins) scan_active_plugins() reads up to 500KB per plugin
-    // file via file_get_contents, which can exceed PHP-FPM timeout and
-    // produce 502 Bad Gateway on the post-activation admin page load.
+    // (150+ plugins) reading every plugin's main file can exceed the
+    // PHP-FPM timeout and produce 502 Bad Gateway on the post-activation admin page load.
     //
     // The heavy scan is deferred to the shypdr_deferred_initial_scan
     // wp-cron event (scheduled in shypdr_activation_handler). This hook

@@ -281,6 +281,7 @@ class SHYPDR_Early_Filter {
     private static $lookup_table = null;
     private static $dependency_map = null;
     private static $sitewide_plugins = null;
+    private static $home_path = '';
 
     // Query keys and cookies that need an ecosystem on any path. The payload's
     // rules add to these; they are built in so that the protection does not
@@ -293,6 +294,12 @@ class SHYPDR_Early_Filter {
         'affiliatewp'  => ['query_keys' => ['ref']],
         'affiliate-wp' => ['query_keys' => ['ref']],
         'learnpress'   => ['query_keys' => ['lp-ajax']],
+    ];
+
+    // Plugins that exist under more than one folder name.
+    private static $slug_aliases = [
+        'affiliatewp'  => 'affiliate-wp',
+        'affiliate-wp' => 'affiliatewp',
     ];
 
     /**
@@ -397,12 +404,12 @@ class SHYPDR_Early_Filter {
 
             // Step 3: Expand needed set with dependencies
             // If woocommerce is needed, all its children are also needed
-            $needed = self::expand_with_children($needed, $plugins);
+            $restrictable_flip = array_flip($restrictable);
+            $needed = self::expand_with_dependencies($needed, $plugins, $restrictable_flip);
 
             self::$needed_plugins = $needed;
 
             // Step 4: Build restriction set = restrictable - needed
-            $restrictable_flip = array_flip($restrictable);
             $needed_flip = array_flip($needed);
             $restrict_set = array_diff_key($restrictable_flip, $needed_flip);
 
@@ -480,10 +487,19 @@ class SHYPDR_Early_Filter {
 
         $segments = self::get_path_segments($uri);
 
+        // The same path as seen from the home page, which can be in a folder
+        // (/blog/) and can carry a referral (/ref/12/).
+        $home_segments = self::get_path_segments(self::strip_home_path($uri));
+        $referral = self::find_path_referral($home_segments);
+        if ($referral !== null) {
+            $needed[] = 'affiliate-wp';
+            array_splice($home_segments, $referral, 2);
+        }
+
         // Homepage detection, including its /page/N/. 'front:' is a reserved key
         // that cannot collide with a slug; the other names serve payloads written by
         // 6.1.10 and older.
-        if (empty($segments) || ($segments[0] === 'page' && ctype_digit($segments[1] ?? ''))) {
+        if (empty($segments) || empty($home_segments) || ($home_segments[0] === 'page' && ctype_digit($home_segments[1] ?? ''))) {
             foreach (['front:', 'home', 'front-page', 'homepage', 'frontpage'] as $fp_slug) {
                 if (isset($lookup[$fp_slug])) {
                     $needed = array_merge($needed, $lookup[$fp_slug]);
@@ -504,19 +520,22 @@ class SHYPDR_Early_Filter {
 
         // Every segment and every leading path, because something can follow the
         // page's own slug (/my-account/orders/, /landing/2/, /page/amp/). A false
-        // match only loads more.
-        $path = '';
-        foreach ($segments as $segment) {
-            $path = $path === '' ? $segment : $path . '/' . $segment;
-            foreach ([$segment, 'path:' . $path] as $key) {
-                if (isset($lookup[$key])) {
-                    $needed = array_merge($needed, $lookup[$key]);
+        // match only loads more. 'id:' is for permalinks made of the post number.
+        foreach ($home_segments === $segments ? [$segments] : [$segments, $home_segments] as $list) {
+            $path = '';
+            foreach ($list as $segment) {
+                $path = $path === '' ? $segment : $path . '/' . $segment;
+                foreach ([$segment, 'path:' . $path, 'id:' . $segment] as $key) {
+                    if (isset($lookup[$key])) {
+                        $needed = array_merge($needed, $lookup[$key]);
+                    }
                 }
             }
         }
 
         // --- Source 2: Restriction rules (query keys, cookies, keywords) ---
         $rules = self::get_restriction_rules();
+        $lower_uri = strtolower($uri); // WordPress stores %d0, browsers send %D0
 
         foreach (self::$default_signals as $ecosystem_slug => $signals) {
             if (self::request_has_signal($signals)) {
@@ -537,7 +556,8 @@ class SHYPDR_Early_Filter {
 
             // Check keywords against URI
             if (!empty($rule['keywords'])) {
-                if (self::uri_matches_keywords($uri, $slug, $parent_slug, $rule['keywords'])) {
+                if (self::uri_matches_keywords($uri, $slug, $parent_slug, $rule['keywords']) ||
+                    ($lower_uri !== $uri && self::uri_matches_keywords($lower_uri, strtolower($slug), strtolower($parent_slug), $rule['keywords']))) {
                     $needed[] = $ecosystem_slug;
                 }
             }
@@ -552,6 +572,42 @@ class SHYPDR_Early_Filter {
         }
 
         return array_unique($needed);
+    }
+
+    /**
+     * Remove the folder WordPress is in from a path.
+     *
+     * @param string $uri URI path without the query string
+     * @return string
+     */
+    private static function strip_home_path($uri) {
+        $prefix = '/' . self::$home_path;
+        if (self::$home_path !== '' && stripos($uri . '/', $prefix . '/') === 0) {
+            return (string) substr($uri, strlen($prefix));
+        }
+        return $uri;
+    }
+
+    /**
+     * Find an AffiliateWP referral written as part of the path: /pricing/ref/12/.
+     *
+     * @param array $segments Path segments
+     * @return int|null Position of the referral variable
+     */
+    private static function find_path_referral(array $segments) {
+        $variables = self::$default_signals['affiliate-wp']['query_keys'];
+        foreach (self::$slug_aliases as $slug) {
+            $keys = self::get_restriction_rules()[$slug]['query_keys'] ?? [];
+            $variables = array_merge($variables, is_array($keys) ? array_filter($keys, 'is_string') : []);
+        }
+        $variables = array_map('strtolower', $variables);
+
+        foreach ($segments as $position => $segment) {
+            if (isset($segments[$position + 1]) && in_array($segment, $variables, true)) {
+                return $position;
+            }
+        }
+        return null;
     }
 
     /**
@@ -622,72 +678,91 @@ class SHYPDR_Early_Filter {
     }
 
     /**
-     * Expand a "needed" set to include all ecosystem children.
+     * Expand the "needed" set with everything it has to be loaded together with:
+     * the plugins a needed plugin requires, and the add-ons of a needed plugin
+     * (woocommerce-subscriptions, jet-woo-builder, etc. for woocommerce). Both
+     * are followed until nothing changes, so the order of the map is irrelevant.
      *
-     * If woocommerce is needed, also include woocommerce-subscriptions,
-     * woocommerce-memberships, jet-woo-builder, etc.
-     *
-     * Uses the dependency map to resolve parent→child relationships.
+     * A dependency map entry has:
+     * - depends_on: plugins this one is loaded along with
+     * - requires:   the ones among them it cannot work without. Payloads written
+     *               by 6.1.11 and older lack it; depends_on then serves as both.
      *
      * @param array $needed Plugin slugs that are needed
      * @param array $active_plugins Full list of active plugin paths
+     * @param array $restrictable_set Restrictable slugs as keys
      * @return array Expanded needed set
      */
-    private static function expand_with_children($needed, $active_plugins) {
-        $dep_map = self::get_dependency_map();
-        $needed_set = array_flip($needed);
-
-        // Build active slugs set
-        $active_slugs = [];
+    private static function expand_with_dependencies($needed, $active_plugins, $restrictable_set) {
+        $active_set = [];
         foreach ($active_plugins as $plugin_path) {
-            $active_slugs[] = self::get_plugin_slug($plugin_path);
-        }
-        $active_set = array_flip($active_slugs);
-
-        // For each needed ecosystem parent, find children via dependency map
-        // A child is any plugin whose depends_on includes a needed parent
-        foreach ($dep_map as $child_slug => $data) {
-            if (isset($needed_set[$child_slug])) {
-                continue; // Already needed
-            }
-            if (!isset($active_set[$child_slug])) {
-                continue; // Not active
-            }
-            if (!empty($data['depends_on'])) {
-                foreach ($data['depends_on'] as $dep) {
-                    if (isset($needed_set[$dep])) {
-                        $needed_set[$child_slug] = true;
-                        break;
-                    }
-                }
-            }
+            $active_set[self::get_plugin_slug($plugin_path)] = true;
         }
 
-        // Also do prefix-based child detection for plugins not in the dep map
-        // e.g., "woocommerce-subscriptions" starts with "woocommerce-"
-        foreach ($active_slugs as $active_slug) {
-            if (isset($needed_set[$active_slug])) {
+        $requires = [];
+        $addons = [];
+        foreach (self::get_dependency_map() as $slug => $data) {
+            if (!isset($active_set[$slug]) || !is_array($data)) {
                 continue;
             }
-            foreach ($needed as $parent) {
-                if (strpos($active_slug, $parent . '-') === 0 ||
-                    strpos($active_slug, $parent . '_') === 0) {
-                    $needed_set[$active_slug] = true;
-                    break;
-                }
-            }
-            // Also check woo-/wc- prefixes for WooCommerce children
-            if (isset($needed_set['woocommerce'])) {
-                if (strpos($active_slug, 'woo-') === 0 || strpos($active_slug, 'wc-') === 0) {
-                    $needed_set[$active_slug] = true;
-                }
-                if (strpos($active_slug, 'jet-woo') === 0) {
-                    $needed_set[$active_slug] = true;
-                }
+            $loads_with = isset($data['depends_on']) && is_array($data['depends_on']) ? array_filter($data['depends_on'], 'is_string') : [];
+            $requires[$slug] = isset($data['requires']) && is_array($data['requires']) ? array_filter($data['requires'], 'is_string') : $loads_with;
+            foreach ($loads_with as $parent) {
+                $addons[$parent][] = $slug;
             }
         }
 
-        return array_keys($needed_set);
+        // Prefix-based detection for add-ons that are not in the dependency map:
+        // a-b-c is taken for an add-on of a-b and of a.
+        foreach ($active_set as $addon => $unused) {
+            $addon = (string) $addon;
+            $length = strlen($addon);
+            for ($i = strcspn($addon, '-_'); $i < $length; $i += 1 + strcspn($addon, '-_', $i + 1)) {
+                $addons[substr($addon, 0, $i)][] = $addon;
+            }
+            if (strpos($addon, 'woo-') === 0 || strpos($addon, 'wc-') === 0 || strpos($addon, 'jet-woo') === 0) {
+                $addons['woocommerce'][] = $addon;
+            }
+        }
+
+        // slug => whether its add-ons are followed. They are not for a plugin that
+        // always loads anyway and is only here because a needed plugin requires it:
+        // one Elementor add-on on a page says nothing about the other ones.
+        $done = [];
+        $queue = [];
+        foreach ($needed as $slug) {
+            $queue[] = [$slug, true];
+        }
+
+        while ($queue) {
+            list($slug, $with_addons) = array_pop($queue);
+            if (isset($done[$slug]) && ($done[$slug] || !$with_addons)) {
+                continue;
+            }
+            $is_new = !isset($done[$slug]);
+            $done[$slug] = $with_addons;
+
+            if (isset(self::$slug_aliases[$slug])) {
+                $queue[] = [self::$slug_aliases[$slug], $with_addons];
+            }
+
+            if ($is_new) {
+                foreach ($requires[$slug] ?? [] as $parent) {
+                    $queue[] = [$parent, isset($restrictable_set[$parent])];
+                }
+            }
+
+            if (!$with_addons) {
+                continue;
+            }
+
+            foreach ($addons[$slug] ?? [] as $addon) {
+                $queue[] = [$addon, isset($restrictable_set[$addon])];
+            }
+
+        }
+
+        return array_keys($done);
     }
 
     /**
@@ -743,6 +818,9 @@ class SHYPDR_Early_Filter {
             ? $payload['dep_map'] : [];
         self::$sitewide_plugins = isset($payload['sitewide']) && is_array($payload['sitewide'])
             ? $payload['sitewide'] : [];
+        // Payloads written by 6.1.11 and older have no 'home' key
+        self::$home_path = isset($payload['home']) && is_string($payload['home'])
+            ? trim($payload['home'], '/') : '';
     }
 
     private static function get_restrictable_set() {

@@ -67,41 +67,6 @@ class SHYPDR_Plugin_Scanner {
     ];
 
     /**
-     * Run intelligent scan on all active plugins
-     *
-     * @return array Analysis results with categorized plugins
-     */
-    public static function scan_active_plugins() {
-        $active_plugins = get_option('active_plugins', []);
-        $analysis = [
-            'critical' => [],      // Must load on every page
-            'conditional' => [],   // Load based on page type
-            'optional' => [],      // Can be filtered aggressively
-            'analyzed_at' => current_time('mysql'),
-            'total_plugins' => count($active_plugins)
-        ];
-
-        foreach ($active_plugins as $plugin_path) {
-            $plugin_data = self::analyze_plugin($plugin_path);
-
-            if ($plugin_data['score'] >= 80) {
-                $analysis['critical'][] = $plugin_data;
-            } elseif ($plugin_data['score'] >= 40) {
-                $analysis['conditional'][] = $plugin_data;
-            } else {
-                $analysis['optional'][] = $plugin_data;
-            }
-        }
-
-        // Sort by score (highest first)
-        usort($analysis['critical'], function($a, $b) {
-            return $b['score'] - $a['score'];
-        });
-
-        return $analysis;
-    }
-
-    /**
      * Analyze a single plugin using heuristics
      *
      * @param string $plugin_path Plugin file path (e.g., "elementor/elementor.php")
@@ -336,65 +301,68 @@ class SHYPDR_Plugin_Scanner {
     }
 
     /**
-     * Get or generate smart essential plugins list
+     * Plugins the user chose to load on every page ("never restrict").
      *
-     * @param bool $force_rescan Force a new scan
-     * @return array Array of essential plugin slugs
+     * Up to 6.1.11 the "Rescan" button filled the same option by itself with every
+     * plugin that scored as critical. Until the list has been saved on the current
+     * tab, entries that may have come from such a scan are left out: honouring one
+     * whose parent is WooCommerce would silently stop filtering for the whole shop.
+     *
+     * @return array Plugin slugs
      */
-    public static function get_essential_plugins($force_rescan = false) {
-        // Check if user has customized the list
-        $custom_essential = get_option('shypdr_essential_plugins', false);
-
-        // If custom list exists and no force rescan, use it
-        if ($custom_essential !== false && !$force_rescan) {
-            return $custom_essential;
-        }
-
-        // Check if we have cached analysis
-        $cached_analysis = get_option('shypdr_plugin_analysis', false);
-
-        if ($cached_analysis === false || $force_rescan) {
-            // Run new scan
-            $analysis = self::scan_active_plugins();
-
-            // Cache the analysis for 1 week
-            update_option('shypdr_plugin_analysis', $analysis);
-
-            // Mark scan as completed
-            update_option('shypdr_scan_completed', true);
-        } else {
-            $analysis = $cached_analysis;
-        }
-
-        // Extract slugs from critical plugins
-        $essential_slugs = array_map(function($plugin) {
-            return $plugin['slug'];
-        }, $analysis['critical']);
-
-        // Auto-save critical plugins as essential after scan
-        // This ensures critical plugins are always checked by default
-        if ($force_rescan || $custom_essential === false) {
-            update_option('shypdr_essential_plugins', $essential_slugs);
-        }
-
-        return $essential_slugs;
+    public static function get_essential_plugins() {
+        $essential = array_diff(self::get_saved_essential_plugins(), self::get_unconfirmed_essential_plugins());
+        $essential = apply_filters('shypdr_essential_plugins', array_values($essential));
+        return is_array($essential) ? $essential : [];
     }
 
     /**
-     * Check if initial scan has been completed
+     * Saved "essential" entries that an automatic scan may have added.
      *
-     * @return bool
+     * @return array Plugin slugs
      */
-    public static function is_scan_completed() {
-        return get_option('shypdr_scan_completed', false);
+    public static function get_unconfirmed_essential_plugins() {
+        $saved = self::get_saved_essential_plugins();
+        if (empty($saved) || get_option('shypdr_essential_confirmed', false)) {
+            return [];
+        }
+
+        // The scan stored its results together with the list it filled.
+        $analysis = get_option('shypdr_plugin_analysis', false);
+        if (is_array($analysis) && isset($analysis['critical']) && is_array($analysis['critical'])) {
+            return array_values(array_intersect($saved, array_column($analysis['critical'], 'slug')));
+        }
+
+        $unconfirmed = [];
+        foreach ((array) get_option('active_plugins', []) as $plugin_path) {
+            $slug = self::get_plugin_slug($plugin_path);
+            if (in_array($slug, $saved, true) && self::analyze_plugin($plugin_path)['score'] >= 80) {
+                $unconfirmed[] = $slug;
+            }
+        }
+        return $unconfirmed;
     }
 
     /**
-     * Clear cached analysis and force rescan
+     * @return array Plugin slugs
      */
-    public static function clear_cache() {
-        delete_option('shypdr_plugin_analysis');
-        delete_option('shypdr_scan_completed');
+    private static function get_saved_essential_plugins() {
+        $saved = get_option('shypdr_essential_plugins', []);
+        return is_array($saved) ? array_values(array_filter($saved, 'is_string')) : [];
+    }
+
+    /**
+     * Store the choice made on the Essential Plugins tab.
+     *
+     * @param array $chosen Slugs switched to "never restrict"
+     * @param array $offered Slugs the tab offered a switch for. Saved entries for
+     *                       other plugins, inactive ones for example, are kept.
+     */
+    public static function save_essential_plugins(array $chosen, array $offered) {
+        $kept = array_diff(self::get_saved_essential_plugins(), self::get_unconfirmed_essential_plugins(), $offered);
+        update_option('shypdr_essential_plugins', array_values(array_unique(array_merge($kept, array_intersect($offered, $chosen)))));
+        update_option('shypdr_essential_confirmed', 1);
+        self::rebuild_restrictable_data();
     }
 
     /**
@@ -505,45 +473,49 @@ class SHYPDR_Plugin_Scanner {
      * Build the set of plugins that CAN be conditionally restricted.
      *
      * Only heavy ecosystem plugins end up here. Lightweight utilities,
-     * page builders, theme frameworks, and anything scored "critical"
-     * are never restrictable.
+     * page builders, theme frameworks, and anything the user marked as
+     * essential (with the plugins it requires) are never restrictable.
      *
      * @return array Plugin slugs that can be restricted
      */
     public static function build_restrictable_set() {
+        $restrictable = array_keys(self::get_restrictable_candidates());
+
+        // Allow admin overrides — remove any manually-excluded plugins
+        $manual_exclusions = get_option('shypdr_manual_unrestricted', []);
+        if (is_array($manual_exclusions)) {
+            $restrictable = array_diff($restrictable, $manual_exclusions);
+        }
+
+        $restrictable = array_diff($restrictable, array_keys(self::get_always_loaded()));
+
+        return array_values(array_unique($restrictable));
+    }
+
+    /**
+     * Every plugin that would be restrictable if the user had not chosen
+     * otherwise, and why.
+     *
+     * @return array Slug => ['reason' => 'ecosystem'|'dependency'|'name'|'manual', 'parent' => slug or '']
+     */
+    public static function get_restrictable_candidates() {
         $active_plugins = get_option('active_plugins', []);
-        $restrictable = [];
+        $candidates = [];
 
         // Get the dependency map so we can resolve ecosystem children
-        $dep_map = [];
-        if (class_exists('SHYPDR_Dependency_Detector')) {
-            $dep_map = SHYPDR_Dependency_Detector::get_dependency_map();
-        }
+        $dep_map = SHYPDR_Dependency_Detector::get_dependency_map();
 
         // Build a set of all ecosystem parent slugs
         $ecosystem_parents = array_keys(self::$heavy_ecosystems);
 
-        // Build a reverse lookup: child slug => parent slug(s)
+        // Child slug => parent slug, from the dependency map (which includes the
+        // detector's known ecosystems)
         $child_to_parent = [];
-
-        // From dependency map: if a plugin depends_on an ecosystem parent, it's a child
         foreach ($dep_map as $slug => $data) {
             if (!empty($data['depends_on'])) {
                 foreach ($data['depends_on'] as $dep) {
                     if (in_array($dep, $ecosystem_parents, true)) {
                         $child_to_parent[$slug] = $dep;
-                    }
-                }
-            }
-        }
-
-        // Also use known_ecosystems from dependency detector if available
-        if (class_exists('SHYPDR_Dependency_Detector') && method_exists('SHYPDR_Dependency_Detector', 'get_known_ecosystems')) {
-            $known = SHYPDR_Dependency_Detector::get_known_ecosystems();
-            foreach ($known as $parent => $children) {
-                if (in_array($parent, $ecosystem_parents, true)) {
-                    foreach ($children as $child) {
-                        $child_to_parent[$child] = $parent;
                     }
                 }
             }
@@ -560,13 +532,13 @@ class SHYPDR_Plugin_Scanner {
 
             // Check if it's an ecosystem parent
             if (in_array($slug, $ecosystem_parents, true)) {
-                $restrictable[] = $slug;
+                $candidates[$slug] = ['reason' => 'ecosystem', 'parent' => ''];
                 continue;
             }
 
             // Check if it's a known ecosystem child
             if (isset($child_to_parent[$slug])) {
-                $restrictable[] = $slug;
+                $candidates[$slug] = ['reason' => 'dependency', 'parent' => $child_to_parent[$slug]];
                 continue;
             }
 
@@ -574,37 +546,55 @@ class SHYPDR_Plugin_Scanner {
             // e.g., "woocommerce-subscriptions" starts with "woocommerce"
             foreach ($ecosystem_parents as $parent) {
                 if (strpos($slug, $parent . '-') === 0 || strpos($slug, $parent . '_') === 0) {
-                    $restrictable[] = $slug;
+                    $candidates[$slug] = ['reason' => 'name', 'parent' => $parent];
                     continue 2;
                 }
             }
 
             // Heuristic for "woo-" prefixed plugins (common WooCommerce pattern)
-            if (strpos($slug, 'woo-') === 0 || strpos($slug, 'wc-') === 0) {
-                $restrictable[] = $slug;
-                continue;
-            }
-
-            // Heuristic for jet-woo plugins
-            if (strpos($slug, 'jet-woo') === 0) {
-                $restrictable[] = $slug;
-                continue;
+            // and for jet-woo plugins
+            if (strpos($slug, 'woo-') === 0 || strpos($slug, 'wc-') === 0 || strpos($slug, 'jet-woo') === 0) {
+                $candidates[$slug] = ['reason' => 'name', 'parent' => 'woocommerce'];
             }
         }
 
         // Allow admin overrides — merge in any manually-added restrictable plugins
         $manual_additions = get_option('shypdr_manual_restrictable', []);
         if (is_array($manual_additions)) {
-            $restrictable = array_merge($restrictable, $manual_additions);
+            foreach (array_filter($manual_additions, 'is_string') as $slug) {
+                $candidates += [$slug => ['reason' => 'manual', 'parent' => '']];
+            }
         }
 
-        // Allow admin overrides — remove any manually-excluded plugins
-        $manual_exclusions = get_option('shypdr_manual_unrestricted', []);
-        if (is_array($manual_exclusions)) {
-            $restrictable = array_diff($restrictable, $manual_exclusions);
-        }
+        return $candidates;
+    }
 
-        return array_unique(array_values($restrictable));
+    /**
+     * Essential plugins and everything they cannot work without.
+     *
+     * @return array Slug => slug of the essential plugin that needs it, or '' for
+     *               the essential plugins themselves
+     */
+    public static function get_always_loaded() {
+        $dep_map = SHYPDR_Dependency_Detector::get_dependency_map();
+        $candidates = self::get_restrictable_candidates();
+
+        $always = [];
+        foreach (self::get_essential_plugins() as $essential) {
+            $queue = [$essential];
+            while ($queue) {
+                $slug = array_pop($queue);
+                if (isset($always[$slug]) && !($slug === $essential && $always[$slug] !== '')) {
+                    continue;
+                }
+                $always[$slug] = $slug === $essential ? '' : $essential;
+                $queue = array_merge($queue, $dep_map[$slug]['depends_on'] ?? []);
+                if (!empty($candidates[$slug]['parent'])) {
+                    $queue[] = $candidates[$slug]['parent'];
+                }
+            }
+        }
+        return $always;
     }
 
     /**
@@ -632,8 +622,16 @@ class SHYPDR_Plugin_Scanner {
                     $query_keys = array_values(array_unique(array_merge($query_keys, self::get_affiliate_referral_keys())));
                 }
 
+                // The English words stay as a fallback for data built before the
+                // ecosystem has registered its post types.
+                $keywords = array_merge(
+                    $rule['keywords'],
+                    self::get_live_url_words($rule['post_types']),
+                    $parent === 'woocommerce' ? self::get_woocommerce_url_words() : []
+                );
+
                 $rules[$parent] = [
-                    'keywords' => $rule['keywords'],
+                    'keywords' => array_values(array_unique($keywords)),
                     'query_keys' => $query_keys,
                     'cookies' => $rule['cookies'] ?? [],
                     'post_types' => $rule['post_types'],
@@ -647,6 +645,140 @@ class SHYPDR_Plugin_Scanner {
         $rules = apply_filters('shypdr_restriction_rules', $rules);
 
         return $rules;
+    }
+
+    /**
+     * Addresses of an ecosystem as this site has them, translated or customised.
+     *
+     * @param array $post_types Post types of the ecosystem
+     * @return array Path parts, in the form the MU-loader compares with
+     */
+    private static function get_live_url_words(array $post_types) {
+        $words = [];
+        foreach ($post_types as $post_type) {
+            $object = get_post_type_object($post_type);
+            if (!$object) {
+                continue;
+            }
+            $words[] = is_array($object->rewrite ?? null) ? ($object->rewrite['slug'] ?? '') : '';
+            $words[] = is_string($object->has_archive ?? null) ? $object->has_archive : '';
+            foreach (get_object_taxonomies($post_type, 'objects') as $taxonomy) {
+                $words[] = is_array($taxonomy->rewrite) ? ($taxonomy->rewrite['slug'] ?? '') : '';
+            }
+        }
+        return self::to_url_words($words);
+    }
+
+    /**
+     * WooCommerce addresses that are not registered with a post type.
+     *
+     * @return array
+     */
+    private static function get_woocommerce_url_words() {
+        $words = [];
+        foreach (self::get_woocommerce_page_ids() as $page_id) {
+            $words[] = get_page_uri($page_id);
+        }
+
+        $permalinks = get_option('woocommerce_permalinks', []);
+        if (is_array($permalinks)) {
+            foreach (['product_base', 'category_base', 'tag_base', 'attribute_base'] as $key) {
+                $words[] = $permalinks[$key] ?? '';
+            }
+        }
+
+        if (function_exists('WC') && isset(WC()->query) && method_exists(WC()->query, 'get_query_vars')) {
+            $words = array_merge($words, array_values((array) WC()->query->get_query_vars()));
+        }
+
+        return self::to_url_words($words);
+    }
+
+    /**
+     * @return array IDs of the published shop, cart, checkout and account pages
+     */
+    private static function get_woocommerce_page_ids() {
+        $page_ids = [];
+        if (function_exists('wc_get_page_id')) {
+            foreach (['shop', 'cart', 'checkout', 'myaccount'] as $page) {
+                $page_id = (int) wc_get_page_id($page);
+                if ($page_id > 0 && get_post($page_id)) {
+                    $page_ids[] = $page_id;
+                }
+            }
+        }
+        return $page_ids;
+    }
+
+    /**
+     * @return array Slugs of the shop, cart, checkout and account pages
+     */
+    public static function get_woocommerce_page_slugs() {
+        return array_map(function ($page_id) {
+            return get_post($page_id)->post_name;
+        }, self::get_woocommerce_page_ids());
+    }
+
+    /**
+     * Slugs found in the addresses of product archives: the shop page, product
+     * categories, tags and attributes.
+     *
+     * @return array
+     */
+    public static function get_product_archive_slugs() {
+        $words = ['shop', 'product-category', 'product-tag'];
+        if (function_exists('wc_get_page_id')) {
+            $shop = get_post((int) wc_get_page_id('shop'));
+            $words[] = $shop ? $shop->post_name : '';
+        }
+        $permalinks = get_option('woocommerce_permalinks', []);
+        if (is_array($permalinks)) {
+            foreach (['category_base', 'tag_base', 'attribute_base'] as $key) {
+                $words[] = $permalinks[$key] ?? '';
+            }
+        }
+        foreach (get_object_taxonomies('product', 'objects') as $taxonomy) {
+            $words[] = is_array($taxonomy->rewrite) ? ($taxonomy->rewrite['slug'] ?? '') : '';
+        }
+
+        // The index is searched one path segment at a time
+        return array_values(array_unique(array_map(function ($word) {
+            return (string) substr((string) strrchr('/' . $word, '/'), 1);
+        }, self::to_url_words($words))));
+    }
+
+    /**
+     * Bring slugs and permalink bases into the form they have in a request:
+     * no placeholders ('shop/%product_cat%' becomes 'shop'), and percent-encoded.
+     * Browsers send upper-case hex and WordPress prints lower-case, so both are
+     * listed where they differ.
+     *
+     * @param array $words Slugs or bases
+     * @return array
+     */
+    private static function to_url_words(array $words) {
+        $result = [];
+        foreach ($words as $word) {
+            if (!is_string($word)) {
+                continue;
+            }
+            $segments = [];
+            foreach (explode('/', trim($word, '/')) as $segment) {
+                if (preg_match('/^%[a-z_]+%$/i', $segment)) {
+                    break;
+                }
+                $segments[] = rawurlencode(rawurldecode($segment));
+            }
+            $word = trim(implode('/', $segments), '/');
+            if ($word === '') {
+                continue;
+            }
+            $result[] = strtolower($word);
+            if (strpos($word, '%') !== false) {
+                $result[] = $word;
+            }
+        }
+        return array_values(array_unique($result));
     }
 
     /**

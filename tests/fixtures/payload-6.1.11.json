@@ -1,0 +1,369 @@
+{
+    "v": 2,
+    "enabled": true,
+    "plain": false,
+    "restrictable": [
+        "cookie-banner",
+        "woocommerce",
+        "jet-woo-builder",
+        "woocommerce-gateway-stripe",
+        "shop-addon",
+        "learnpress",
+        "learnpress-woo-bridge",
+        "fluentform",
+        "jetformbuilder",
+        "affiliate-wp",
+        "affiliatewp-extras"
+    ],
+    "rules": {
+        "woocommerce": {
+            "keywords": [
+                "shop",
+                "product",
+                "products",
+                "cart",
+                "checkout",
+                "my-account",
+                "order-received",
+                "order-pay"
+            ],
+            "query_keys": [
+                "add-to-cart",
+                "download_file",
+                "remove_item",
+                "undo_item",
+                "order_again",
+                "pay_for_order",
+                "product_cat",
+                "product_tag"
+            ],
+            "cookies": [
+                "woocommerce_items_in_cart"
+            ],
+            "post_types": [
+                "product",
+                "shop_order",
+                "shop_coupon",
+                "product_variation"
+            ],
+            "shortcodes": [
+                "woocommerce_cart",
+                "woocommerce_checkout",
+                "woocommerce_my_account",
+                "woocommerce_order_tracking",
+                "products",
+                "product",
+                "product_page",
+                "product_category",
+                "product_categories",
+                "add_to_cart",
+                "add_to_cart_url",
+                "shop_messages",
+                "recent_products",
+                "sale_products",
+                "best_selling_products",
+                "top_rated_products",
+                "featured_products",
+                "related_products"
+            ],
+            "logged_in_only": false
+        },
+        "learnpress": {
+            "keywords": [
+                "courses",
+                "course",
+                "lessons",
+                "lesson",
+                "quiz",
+                "quizzes",
+                "instructor",
+                "become-instructor"
+            ],
+            "query_keys": [
+                "lp-ajax"
+            ],
+            "cookies": [],
+            "post_types": [
+                "lp_course",
+                "lp_lesson",
+                "lp_quiz",
+                "lp_question",
+                "lp_order"
+            ],
+            "shortcodes": [
+                "learn_press_profile",
+                "learn_press_become_teacher_form",
+                "learn_press_checkout",
+                "learn_press_courses",
+                "learn_press_popular_courses",
+                "learn_press_featured_courses",
+                "learn_press_recent_courses"
+            ],
+            "logged_in_only": false
+        },
+        "affiliate-wp": {
+            "keywords": [
+                "affiliate",
+                "affiliates",
+                "referral",
+                "partner",
+                "partner-dashboard"
+            ],
+            "query_keys": [
+                "ref"
+            ],
+            "cookies": [],
+            "post_types": [
+                "affiliate"
+            ],
+            "shortcodes": [],
+            "logged_in_only": false
+        },
+        "fluentform": {
+            "keywords": [
+                "contact",
+                "form",
+                "apply",
+                "submit",
+                "booking",
+                "appointment",
+                "schedule"
+            ],
+            "query_keys": [],
+            "cookies": [],
+            "post_types": [
+                "fluentform"
+            ],
+            "shortcodes": [
+                "fluentform",
+                "fluentform_modal",
+                "fluentform_info"
+            ],
+            "logged_in_only": false
+        },
+        "jetformbuilder": {
+            "keywords": [
+                "contact",
+                "form",
+                "apply",
+                "submit",
+                "booking",
+                "appointment",
+                "schedule"
+            ],
+            "query_keys": [],
+            "cookies": [],
+            "post_types": [
+                "jet-form-builder"
+            ],
+            "shortcodes": [
+                "jet_fb_form"
+            ],
+            "logged_in_only": false
+        }
+    },
+    "lookup": {
+        "welcome": [
+            "woocommerce"
+        ],
+        "id:1": [
+            "woocommerce"
+        ],
+        "about": [
+            "woocommerce"
+        ],
+        "id:2": [
+            "woocommerce"
+        ],
+        "offers": [
+            "woocommerce"
+        ],
+        "id:3": [
+            "woocommerce"
+        ],
+        "join": [
+            "affiliatewp",
+            "woocommerce"
+        ],
+        "id:4": [
+            "affiliatewp",
+            "woocommerce"
+        ],
+        "bundle": [
+            "woocommerce"
+        ],
+        "id:5": [
+            "woocommerce"
+        ],
+        "listing": [
+            "jet-engine",
+            "woocommerce"
+        ],
+        "id:6": [
+            "jet-engine",
+            "woocommerce"
+        ],
+        "embeds-by-shortcode": [
+            "elementor",
+            "woocommerce"
+        ],
+        "id:7": [
+            "elementor",
+            "woocommerce"
+        ],
+        "embeds-by-widget": [
+            "woocommerce"
+        ],
+        "id:8": [
+            "woocommerce"
+        ],
+        "talk-to-us": [
+            "fluentform",
+            "woocommerce"
+        ],
+        "id:9": [
+            "fluentform",
+            "woocommerce"
+        ],
+        "news-item": [
+            "woocommerce"
+        ],
+        "id:20": [
+            "woocommerce"
+        ],
+        "blue-shirt": {
+            "0": "woocommerce",
+            "3": "fluentform"
+        },
+        "id:21": {
+            "0": "woocommerce",
+            "3": "fluentform"
+        },
+        "php-basics": [
+            "learnpress",
+            "woocommerce"
+        ],
+        "id:22": [
+            "learnpress",
+            "woocommerce"
+        ],
+        "shop": [
+            "woocommerce",
+            "woocommerce-stripe-gateway"
+        ],
+        "cart": [
+            "woocommerce",
+            "woocommerce-stripe-gateway"
+        ],
+        "checkout": [
+            "woocommerce",
+            "woocommerce-stripe-gateway"
+        ],
+        "my-account": [
+            "woocommerce",
+            "woocommerce-stripe-gateway"
+        ],
+        "front:": [
+            "woocommerce"
+        ]
+    },
+    "dep_map": {
+        "cookie-banner": {
+            "depends_on": [
+                "woocommerce"
+            ],
+            "plugins_depending": [],
+            "source": "heuristic"
+        },
+        "jet-woo-builder": {
+            "depends_on": [
+                "jet-engine",
+                "woocommerce"
+            ],
+            "plugins_depending": [],
+            "source": "heuristic"
+        },
+        "woocommerce-gateway-stripe": {
+            "depends_on": [
+                "woocommerce"
+            ],
+            "plugins_depending": [],
+            "source": "heuristic"
+        },
+        "shop-addon": {
+            "depends_on": [
+                "woocommerce"
+            ],
+            "plugins_depending": [],
+            "source": "heuristic"
+        },
+        "learnpress-woo-bridge": {
+            "depends_on": [
+                "woocommerce",
+                "learnpress"
+            ],
+            "plugins_depending": [],
+            "source": "heuristic"
+        },
+        "affiliate-wp": {
+            "depends_on": [
+                "affiliatewp"
+            ],
+            "plugins_depending": [],
+            "source": "heuristic"
+        },
+        "affiliatewp-extras": {
+            "depends_on": [
+                "affiliatewp"
+            ],
+            "plugins_depending": [],
+            "source": "heuristic"
+        },
+        "woocommerce": {
+            "depends_on": [],
+            "plugins_depending": [
+                "cookie-banner",
+                "woocommerce-gateway-stripe",
+                "shop-addon",
+                "learnpress-woo-bridge",
+                "jet-woo-builder"
+            ],
+            "source": "inferred"
+        },
+        "jet-engine": {
+            "depends_on": [],
+            "plugins_depending": [
+                "jet-woo-builder",
+                "jetformbuilder"
+            ],
+            "source": "inferred"
+        },
+        "learnpress": {
+            "depends_on": [],
+            "plugins_depending": [
+                "learnpress-woo-bridge"
+            ],
+            "source": "inferred"
+        },
+        "affiliatewp": {
+            "depends_on": [],
+            "plugins_depending": [
+                "affiliate-wp",
+                "affiliatewp-extras"
+            ],
+            "source": "inferred"
+        },
+        "jetformbuilder": {
+            "depends_on": [
+                "jet-engine"
+            ],
+            "plugins_depending": [],
+            "source": "ecosystem"
+        }
+    },
+    "sitewide": [
+        "learnpress",
+        "woocommerce",
+        "fluentform"
+    ]
+}

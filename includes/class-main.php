@@ -67,8 +67,15 @@ class SHYPDR_Main {
         // posts whose widget set determines which plugins must load on every
         // page. Without this hook a freshly-added WooCommerce menu cart in
         // the header wouldn't propagate to the MU-loader payload.
-        add_action('save_post_elementor_library', [$this, 'schedule_sitewide_rebuild'], 20, 1);
+        // A changed template also has to reach the pages it is displayed on.
+        foreach (['elementor_library', 'jet-theme-core', 'jet-engine'] as $template_type) {
+            add_action('save_post_' . $template_type, [$this, 'schedule_sitewide_rebuild'], 20, 1);
+        }
         add_action('delete_post', [$this, 'maybe_schedule_sitewide_rebuild_on_delete'], 20, 1);
+
+        // Plugins can be switched outside wp-admin too, with WP-CLI for example
+        add_action('activated_plugin', [$this, 'handle_plugin_activation']);
+        add_action('deactivated_plugin', [$this, 'handle_plugin_deactivation']);
     }
 
     /**
@@ -80,10 +87,6 @@ class SHYPDR_Main {
         add_action('admin_init', [$this, 'register_settings']);
         add_action('admin_init', [$this, 'handle_clear_logs_request']);
         add_action('admin_enqueue_scripts', [$this, 'enqueue_admin_assets']);
-
-        // Cache invalidation
-        add_action('activated_plugin', [$this, 'handle_plugin_activation']);
-        add_action('deactivated_plugin', [$this, 'handle_plugin_deactivation']);
     }
 
     /**
@@ -457,6 +460,7 @@ class SHYPDR_Main {
         // Theme-builder templates feed into the analysis of every other post, so
         // a changed template invalidates the "nothing changed" markers below.
         if (in_array($post->post_type, ['elementor_library', 'jet-theme-core', 'jet-engine'], true)) {
+            SHYPDR_Content_Analyzer::flush_templates();
             delete_post_meta_by_key('_shypdr_analyzed_hash');
         }
 
@@ -467,8 +471,8 @@ class SHYPDR_Main {
 
         // Skip non-public post types — they never appear on the public
         // frontend so they don't influence per-URL plugin requirements.
-        $type_object = get_post_type_object($post->post_type);
-        if ($type_object && empty($type_object->public)) {
+        // A type that is not registered in this request may well be public.
+        if (get_post_type_object($post->post_type) && !in_array($post->post_type, SHYPDR_Requirements_Cache::get_indexed_post_types(), true)) {
             return;
         }
 
@@ -555,7 +559,7 @@ class SHYPDR_Main {
      */
     public function maybe_schedule_sitewide_rebuild_on_delete($post_id) {
         $post = get_post($post_id);
-        if (!$post || $post->post_type !== 'elementor_library') {
+        if (!$post || !in_array($post->post_type, ['elementor_library', 'jet-theme-core', 'jet-engine'], true)) {
             return;
         }
         $this->schedule_sitewide_rebuild($post_id);
@@ -645,6 +649,10 @@ class SHYPDR_Main {
             'shypdr_restriction_rules',
             'shypdr_mu_payload',
             'shypdr_last_rebuild_at',
+            'shypdr_data_version',
+            'shypdr_index_status',
+            'shypdr_index_build',
+            'shypdr_uncovered_plugins',
         ];
         foreach ( $cleared as $option ) {
             delete_option( $option );
@@ -659,10 +667,10 @@ class SHYPDR_Main {
     }
 
     /**
-     * Run every Hyperdrive rebuild synchronously. Triggered from the
-     * "Rebuild Now" button on the settings page. Bypasses cron entirely
-     * for hosts where WP-Cron is unreliable (most notably WP Engine
-     * Alternate Cron).
+     * Run every Hyperdrive rebuild now. Triggered from the "Rebuild Now" button
+     * on the settings page, for hosts where WP-Cron is unreliable (most notably
+     * WP Engine Alternate Cron). Only an index that takes longer than one request
+     * allows is finished by cron.
      *
      * @since 6.1.8
      */
@@ -701,10 +709,6 @@ class SHYPDR_Main {
         }
 
         $count = SHYPDR_Requirements_Cache::rebuild_lookup_table();
-
-        // Stamp the rebuild timestamp so the admin_init safety net doesn't
-        // see "stale" and re-run an inline rebuild on the next page load.
-        SHYPDR_Requirements_Cache::mark_rebuild_completed();
 
         wp_safe_redirect(add_query_arg('shypdr_cache_rebuilt', $count, admin_url('options-general.php?page=shypdr-settings')));
         exit;
@@ -807,6 +811,7 @@ class SHYPDR_Main {
         $runtime_logging = (int) get_option('shypdr_runtime_logging', 0);
         $logs = self::get_runtime_logs(20);
         $mu_loader_active = shypdr_is_mu_loader_active();
+        $blocker = $mu_loader_active ? shypdr_get_filtering_blocker() : '';
 
         ?>
         <div class="wrap">
@@ -855,15 +860,25 @@ class SHYPDR_Main {
             <?php endif; ?>
 
             <!-- MU-Loader Status Banner -->
-            <div style="background: <?php echo esc_attr( $mu_loader_active ? '#d4edda' : '#f8d7da' ); ?>; padding: 20px; margin: 20px 0; border-left: 4px solid <?php echo esc_attr( $mu_loader_active ? '#28a745' : '#dc3545' ); ?>; box-shadow: 0 1px 1px rgba(0,0,0,.04);">
+            <div style="background: <?php echo esc_attr( $mu_loader_active && '' === $blocker ? '#d4edda' : '#f8d7da' ); ?>; padding: 20px; margin: 20px 0; border-left: 4px solid <?php echo esc_attr( $mu_loader_active && '' === $blocker ? '#28a745' : '#dc3545' ); ?>; box-shadow: 0 1px 1px rgba(0,0,0,.04);">
                 <h2 style="margin-top: 0;">
-                    <?php if ( $mu_loader_active ) : ?>
+                    <?php if ( '' !== $blocker ) : ?>
+                        <?php esc_html_e( 'MU-Loader Installed - Filtering Is Off', 'samybaxy-hyperdrive' ); ?>
+                    <?php elseif ( $mu_loader_active ) : ?>
                         <?php esc_html_e( 'MU-Loader Active - Real Filtering Enabled', 'samybaxy-hyperdrive' ); ?>
                     <?php else : ?>
                         <?php esc_html_e( 'MU-Loader Not Installed - Filtering Won\'t Work', 'samybaxy-hyperdrive' ); ?>
                     <?php endif; ?>
                 </h2>
-                <?php if ( $mu_loader_active ) : ?>
+                <?php if ( 'constant' === $blocker ) : ?>
+                    <p style="color: #721c24; margin-bottom: 0;">
+                        <?php esc_html_e( 'SHYPDR_DISABLE is set in wp-config.php, so every plugin loads on every page. Remove that line to filter again.', 'samybaxy-hyperdrive' ); ?>
+                    </p>
+                <?php elseif ( 'multisite' === $blocker ) : ?>
+                    <p style="color: #721c24; margin-bottom: 0;">
+                        <?php esc_html_e( 'Multisite networks are not supported yet, so every plugin loads on every page.', 'samybaxy-hyperdrive' ); ?>
+                    </p>
+                <?php elseif ( $mu_loader_active ) : ?>
                     <p style="color: #155724; margin-bottom: 0;">
                         <?php esc_html_e( 'The MU-loader is installed and filtering plugins before they load. This is the correct setup for actual performance gains.', 'samybaxy-hyperdrive' ); ?>
                     </p>
@@ -884,8 +899,8 @@ class SHYPDR_Main {
             <!-- Scanner / Dependencies / Performance Section -->
             <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin: 20px 0;">
                 <div style="background: white; padding: 20px; border-left: 4px solid #667eea; box-shadow: 0 1px 1px rgba(0,0,0,.04);">
-                    <h2 style="margin-top: 0;"><?php esc_html_e( 'Intelligent Plugin Scanner', 'samybaxy-hyperdrive' ); ?></h2>
-                    <p><?php esc_html_e( 'Use AI-powered heuristics to automatically detect which plugins are essential for your site. The scanner analyzes all active plugins and categorizes them as critical, conditional, or optional.', 'samybaxy-hyperdrive' ); ?></p>
+                    <h2 style="margin-top: 0;"><?php esc_html_e( 'Essential Plugins', 'samybaxy-hyperdrive' ); ?></h2>
+                    <p><?php esc_html_e( 'See which plugins can be unloaded from pages that do not need them, and why. Switch any of them to "Never restrict" to load it on every page.', 'samybaxy-hyperdrive' ); ?></p>
                     <a href="<?php echo esc_url( admin_url( 'options-general.php?page=shypdr-settings&tab=scanner' ) ); ?>" class="button button-primary button-large">
                         <?php esc_html_e( 'Manage Essential Plugins', 'samybaxy-hyperdrive' ); ?>
                     </a>
@@ -893,7 +908,7 @@ class SHYPDR_Main {
 
                 <div style="background: white; padding: 20px; border-left: 4px solid #28a745; box-shadow: 0 1px 1px rgba(0,0,0,.04);">
                     <h2 style="margin-top: 0;"><?php esc_html_e( 'Plugin Dependencies', 'samybaxy-hyperdrive' ); ?></h2>
-                    <p><?php esc_html_e( 'View automatically detected plugin dependencies. Dependencies are discovered by analyzing plugin headers, code patterns, and ecosystem relationships.', 'samybaxy-hyperdrive' ); ?></p>
+                    <p><?php esc_html_e( 'View automatically detected plugin dependencies. Dependencies are discovered by analyzing plugin headers, plugin names, and ecosystem relationships.', 'samybaxy-hyperdrive' ); ?></p>
                     <a href="<?php echo esc_url( admin_url( 'options-general.php?page=shypdr-settings&tab=dependencies' ) ); ?>" class="button button-secondary button-large">
                         <?php esc_html_e( 'View Dependency Map', 'samybaxy-hyperdrive' ); ?>
                     </a>
@@ -954,9 +969,25 @@ class SHYPDR_Main {
                         ?>
                     </span>
                 </div>
+                <?php $index_status = SHYPDR_Requirements_Cache::get_index_status(); ?>
+                <?php if ( ! empty( $index_status['truncated'] ) ) : ?>
+                    <p style="color: #d63638;">
+                        <?php
+                        printf(
+                            /* translators: 1: number of posts in the index, 2: number of posts that need a plugin */
+                            esc_html__( 'Index truncated: %1$d of %2$d posts that need a plugin fit. Posts found by their address alone (products, courses) were left out first. If a page misses something, set its plugin to "Never restrict" on the Essential Plugins tab.', 'samybaxy-hyperdrive' ),
+                            absint( $index_status['stored'] ),
+                            absint( $index_status['needing'] )
+                        );
+                        ?>
+                    </p>
+                <?php endif; ?>
+                <?php if ( false !== get_option( SHYPDR_Requirements_Cache::INDEX_BUILD_OPTION, false ) ) : ?>
+                    <p><?php esc_html_e( 'A rebuild is in progress in the background. The previous index stays in use until it is complete.', 'samybaxy-hyperdrive' ); ?></p>
+                <?php endif; ?>
                 <p class="description">
                     <strong><?php esc_html_e( 'Rebuild Now', 'samybaxy-hyperdrive' ); ?></strong>
-                    <?php esc_html_e( '— forces every Hyperdrive data source to rebuild synchronously: dependency map, restrictable plugins, sitewide-plugins set, per-URL requirements lookup, and the MU-loader payload. Use this on hosts where WP-Cron is unreliable (e.g. WP Engine), after installing or removing plugins, or whenever the menu cart / header widgets are missing.', 'samybaxy-hyperdrive' ); ?>
+                    <?php esc_html_e( '— rebuilds every Hyperdrive data source: dependency map, restrictable plugins, sitewide-plugins set, per-URL requirements lookup, and the MU-loader payload. On large sites the lookup is finished in the background. Use this on hosts where WP-Cron is unreliable (e.g. WP Engine), after installing or removing plugins, or whenever the menu cart / header widgets are missing.', 'samybaxy-hyperdrive' ); ?>
                     <br>
                     <strong><?php esc_html_e( 'Clear Caches', 'samybaxy-hyperdrive' ); ?></strong>
                     <?php esc_html_e( '— wipes every Hyperdrive-built data source to zero. Use it as a sanity check: clear → confirm counters read 0 → Rebuild Now → confirm counters read N. Without a baseline of zero, you cannot tell whether a rebuild actually changed the data or just stamped the timestamp.', 'samybaxy-hyperdrive' ); ?>
@@ -994,7 +1025,7 @@ class SHYPDR_Main {
                                 <span style="color: #dc3545; font-weight: bold;"><?php esc_html_e( 'Install MU-Loader first!', 'samybaxy-hyperdrive' ); ?></span>
                             <?php endif; ?>
                             <p class="description">
-                                <?php esc_html_e( 'When enabled, loads only essential plugins per page for better performance.', 'samybaxy-hyperdrive' ); ?>
+                                <?php esc_html_e( 'When enabled, plugins on the Essential Plugins tab are left out of pages that do not need them.', 'samybaxy-hyperdrive' ); ?>
                                 <?php if ( ! $mu_loader_active ) : ?>
                                     <br><strong style="color: #dc3545;"><?php esc_html_e( 'Requires MU-Loader to actually work.', 'samybaxy-hyperdrive' ); ?></strong>
                                 <?php endif; ?>
@@ -1034,7 +1065,9 @@ class SHYPDR_Main {
                 <h2><?php esc_html_e( 'Recent Performance Logs', 'samybaxy-hyperdrive' ); ?></h2>
                 <p class="description">
                     <?php esc_html_e( 'These logs show which plugins were loaded on each page request.', 'samybaxy-hyperdrive' ); ?>
-                    <?php if ( $mu_loader_active ) : ?>
+                    <?php if ( '' !== $blocker ) : ?>
+                        <span style="color: #dc3545;"><?php esc_html_e( 'Filtering is off now; these entries are from before', 'samybaxy-hyperdrive' ); ?></span>
+                    <?php elseif ( $mu_loader_active ) : ?>
                         <span style="color: #28a745;"><?php esc_html_e( 'Using MU-loader for real filtering', 'samybaxy-hyperdrive' ); ?></span>
                     <?php else : ?>
                         <span style="color: #dc3545;"><?php esc_html_e( 'Logs show intended filtering, not actual (MU-loader not installed)', 'samybaxy-hyperdrive' ); ?></span>
@@ -1130,7 +1163,7 @@ class SHYPDR_Main {
                     }
                     ?></li>
                     <li><strong>Total Active Plugins:</strong> <?php echo count(get_option('active_plugins', [])); ?></li>
-                    <li><strong>Essential Plugins Configured:</strong> <?php echo count(get_option('shypdr_essential_plugins', [])); ?></li>
+                    <li><strong>Essential Plugins Configured:</strong> <?php echo count(SHYPDR_Plugin_Scanner::get_essential_plugins()); ?></li>
                     <li><strong>Object Cache:</strong> <?php echo wp_using_ext_object_cache() ? '✅ Active (Redis/Memcached)' : '❌ Not Available'; ?></li>
                 </ul>
             </div>
@@ -1159,187 +1192,182 @@ class SHYPDR_Main {
         }
 
         // Handle form submission
-        if (isset($_POST['shypdr_save_essential']) && check_admin_referer('shypdr_essential_plugins', 'shypdr_essential_nonce')) {
-            $essential_plugins = isset($_POST['shypdr_essential']) ? array_map('sanitize_text_field', wp_unslash($_POST['shypdr_essential'])) : [];
-            update_option('shypdr_essential_plugins', $essential_plugins);
-
-            self::$essential_plugins_cache = null;
+        if ( isset( $_POST['shypdr_save_essential'] ) && check_admin_referer( 'shypdr_essential_plugins', 'shypdr_essential_nonce' ) ) {
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Only entries that match a restrictable plugin are kept
+            $chosen = isset( $_POST['shypdr_essential'] ) && is_array( $_POST['shypdr_essential'] ) ? wp_unslash( $_POST['shypdr_essential'] ) : [];
+            SHYPDR_Plugin_Scanner::save_essential_plugins(
+                array_map( 'sanitize_text_field', array_filter( $chosen, 'is_string' ) ),
+                array_map( 'strval', array_keys( SHYPDR_Plugin_Scanner::get_restrictable_candidates() ) )
+            );
             SHYPDR_Detection_Cache::clear_all_caches();
 
-            echo '<div class="notice notice-success is-dismissible"><p><strong>Essential plugins updated successfully!</strong></p></div>';
+            echo '<div class="notice notice-success is-dismissible"><p><strong>' . esc_html__( 'Essential plugins updated. The change applies from the next page view.', 'samybaxy-hyperdrive' ) . '</strong></p></div>';
         }
 
         // Handle rescan
-        if (isset($_POST['shypdr_rescan']) && check_admin_referer('shypdr_rescan_plugins', 'shypdr_rescan_nonce')) {
-            SHYPDR_Plugin_Scanner::clear_cache();
-            $analysis = SHYPDR_Plugin_Scanner::scan_active_plugins();
-            update_option('shypdr_plugin_analysis', $analysis);
-
-            SHYPDR_Plugin_Scanner::get_essential_plugins(true);
-
-            self::$essential_plugins_cache = null;
+        if ( isset( $_POST['shypdr_rescan'] ) && check_admin_referer( 'shypdr_rescan_plugins', 'shypdr_rescan_nonce' ) ) {
+            SHYPDR_Dependency_Detector::rebuild_dependency_map();
+            SHYPDR_Plugin_Scanner::rebuild_restrictable_data();
             SHYPDR_Detection_Cache::clear_all_caches();
 
-            echo '<div class="notice notice-success is-dismissible"><p><strong>Plugin scan completed!</strong> Found ' . count($analysis['critical']) . ' critical plugins and automatically marked them as essential.</p></div>';
+            echo '<div class="notice notice-success is-dismissible"><p><strong>' . esc_html__( 'Plugin scan completed. Your choices below were kept.', 'samybaxy-hyperdrive' ) . '</strong></p></div>';
         }
 
-        $analysis = get_option('shypdr_plugin_analysis', false);
-        if ($analysis === false) {
-            // No cached analysis yet — show a placeholder and queue a
-            // background scan rather than running the heavy scanner inline
-            // (which reads up to 500KB per plugin × N plugins and can 502
-            // PHP-FPM on large sites).
-            if (!wp_next_scheduled('shypdr_deferred_rebuild')) {
-                wp_schedule_single_event(time() + 10, 'shypdr_deferred_rebuild');
+        $candidates = [];
+        if ( false === get_option( 'shypdr_restrictable_plugins', false ) || false === get_option( 'shypdr_dependency_map', false ) ) {
+            // Nothing scanned yet. Queue a background scan rather than reading
+            // every plugin's files here, which can 502 PHP-FPM on large sites.
+            if ( ! wp_next_scheduled( 'shypdr_deferred_rebuild' ) ) {
+                wp_schedule_single_event( time() + 10, 'shypdr_deferred_rebuild' );
             }
-            $analysis = [
-                'critical'      => [],
-                'conditional'   => [],
-                'optional'      => [],
-                'analyzed_at'   => '',
-                'total_plugins' => 0,
-            ];
             echo '<div class="notice notice-info"><p><strong>' . esc_html__( 'Scan pending.', 'samybaxy-hyperdrive' ) . '</strong> ' . esc_html__( 'A background scan has been scheduled. Refresh this page in a minute to see results.', 'samybaxy-hyperdrive' ) . '</p></div>';
+        } else {
+            $candidates = SHYPDR_Plugin_Scanner::get_restrictable_candidates();
         }
 
-        $current_essential = get_option('shypdr_essential_plugins', []);
-        $cache_stats = SHYPDR_Detection_Cache::get_cache_stats();
+        $names = [];
+        foreach ( (array) get_option( 'active_plugins', [] ) as $plugin_path ) {
+            $slug = explode( '/', $plugin_path )[0];
+            if ( isset( $candidates[ $slug ] ) && file_exists( WP_PLUGIN_DIR . '/' . $plugin_path ) ) {
+                $names[ $slug ] = get_plugin_data( WP_PLUGIN_DIR . '/' . $plugin_path, false, false )['Name'];
+            }
+        }
+
+        $essential = SHYPDR_Plugin_Scanner::get_essential_plugins();
+        $restrictable = SHYPDR_Requirements_Cache::get_restrictable_plugins();
+        $always_loaded = empty( $candidates ) ? [] : SHYPDR_Plugin_Scanner::get_always_loaded();
+        $unconfirmed = array_intersect( SHYPDR_Plugin_Scanner::get_unconfirmed_essential_plugins(), array_keys( $candidates ) );
 
         ?>
         <div class="wrap">
-            <h1>Samybaxy's Hyperdrive - Essential Plugins</h1>
+            <h1><?php esc_html_e( 'Samybaxy\'s Hyperdrive - Essential Plugins', 'samybaxy-hyperdrive' ); ?></h1>
 
-            <a href="<?php echo esc_url(admin_url('options-general.php?page=shypdr-settings')); ?>" class="button button-secondary" style="margin-bottom: 15px;">
-                ← Back to Settings
+            <a href="<?php echo esc_url( admin_url( 'options-general.php?page=shypdr-settings' ) ); ?>" class="button button-secondary" style="margin-bottom: 15px;">
+                <?php esc_html_e( '← Back to Settings', 'samybaxy-hyperdrive' ); ?>
             </a>
 
             <div class="notice notice-info">
-                <p><strong>What are Essential Plugins?</strong></p>
-                <p>Essential plugins are loaded on <strong>every page</strong> (header, footer, global elements). Plugins like page builders, theme cores, and global functionality should be marked as essential. Other plugins will be loaded conditionally based on page context.</p>
+                <p><strong><?php esc_html_e( 'Which plugins can be unloaded?', 'samybaxy-hyperdrive' ); ?></strong></p>
+                <p><?php esc_html_e( 'Only the plugins listed here. They are left out of pages that do not need them. Every other plugin loads on every page. If something is missing on a page, switch its plugin to "Never restrict": it then loads everywhere, together with the plugins it requires.', 'samybaxy-hyperdrive' ); ?></p>
             </div>
 
-            <div style="background: white; padding: 20px; margin: 20px 0; border: 1px solid #ccd0d4; box-shadow: 0 1px 1px rgba(0,0,0,.04);">
-                <h2>Plugin Load Strategy</h2>
-                <p>Based on your selections and scanner analysis:</p>
-
-                <?php
-                // Calculate dynamic counts based on user selections
-                $all_plugins = array_merge($analysis['critical'], $analysis['conditional'], $analysis['optional']);
-                $essential_count = count($current_essential);
-                $conditional_count = 0;
-                $filtered_count = 0;
-
-                foreach ($all_plugins as $plugin) {
-                    $is_essential = in_array($plugin['slug'], $current_essential);
-                    if (!$is_essential) {
-                        // Not marked as essential by user
-                        if ($plugin['score'] >= 40) {
-                            $conditional_count++; // Will load based on page
-                        } else {
-                            $filtered_count++; // Will be filtered unless detected
-                        }
-                    }
-                }
-                ?>
-
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin: 20px 0;">
-                    <div style="padding: 15px; background: #d4edda; border: 1px solid #c3e6cb; border-radius: 4px;">
-                        <h3 style="margin: 0 0 5px 0; color: #155724;">Essential</h3>
-                        <div style="font-size: 24px; font-weight: bold; color: #155724;"><?php echo esc_html($essential_count); ?></div>
-                        <small>Always load on every page</small>
-                    </div>
-                    <div style="padding: 15px; background: #fff3cd; border: 1px solid #ffeeba; border-radius: 4px;">
-                        <h3 style="margin: 0 0 5px 0; color: #856404;">Conditional</h3>
-                        <div style="font-size: 24px; font-weight: bold; color: #856404;" id="shypdr-conditional-count"><?php echo esc_html($conditional_count); ?></div>
-                        <small>Load based on page detection</small>
-                    </div>
-                    <div style="padding: 15px; background: #d1ecf1; border: 1px solid #bee5eb; border-radius: 4px;">
-                        <h3 style="margin: 0 0 5px 0; color: #0c5460;">Filtered</h3>
-                        <div style="font-size: 24px; font-weight: bold; color: #0c5460;" id="shypdr-filtered-count"><?php echo esc_html($filtered_count); ?></div>
-                        <small>Filtered unless detected</small>
-                    </div>
+            <?php if ( ! empty( $unconfirmed ) ) : ?>
+                <div class="notice notice-warning">
+                    <p>
+                        <?php
+                        printf(
+                            /* translators: %s: comma-separated list of plugin names */
+                            esc_html__( 'These plugins were ticked by an earlier automatic scan, or by you before that setting had any effect: %s. They are not treated as essential until you confirm it. Tick the ones that must load on every page, then save.', 'samybaxy-hyperdrive' ),
+                            esc_html( implode( ', ', array_map( function ( $slug ) use ( $names ) {
+                                return $names[ $slug ] ?? $slug;
+                            }, $unconfirmed ) ) )
+                        );
+                        ?>
+                    </p>
                 </div>
+            <?php endif; ?>
 
-                <details style="margin: 15px 0;">
-                    <summary style="cursor: pointer; color: #666; font-size: 13px;">Scanner categorization (for reference)</summary>
-                    <div style="margin-top: 10px; padding: 10px; background: #f9f9f9; border: 1px solid #ddd; border-radius: 3px;">
-                        <p style="margin: 5px 0; font-size: 13px;"><strong>Critical (score ≥ 80):</strong> <?php echo count($analysis['critical']); ?> plugins</p>
-                        <p style="margin: 5px 0; font-size: 13px;"><strong>Conditional (score 40-79):</strong> <?php echo count($analysis['conditional']); ?> plugins</p>
-                        <p style="margin: 5px 0; font-size: 13px;"><strong>Optional (score < 40):</strong> <?php echo count($analysis['optional']); ?> plugins</p>
-                    </div>
-                </details>
-
-                <form method="post" style="display: inline;">
-                    <?php wp_nonce_field('shypdr_rescan_plugins', 'shypdr_rescan_nonce'); ?>
-                    <button type="submit" name="shypdr_rescan" class="button button-secondary">
-                        🔍 Rescan All Plugins
-                    </button>
-                </form>
-                <small style="margin-left: 10px; color: #666;">Run this after installing/updating plugins</small>
-            </div>
-
-            <form method="post">
-                <?php wp_nonce_field('shypdr_essential_plugins', 'shypdr_essential_nonce'); ?>
-
-                <h2>Select Essential Plugins</h2>
-                <p>Check the plugins that should <strong>always load</strong> on every page:</p>
-
-                <?php
-                foreach (['critical' => 'Critical Plugins', 'conditional' => 'Conditional Plugins', 'optional' => 'Optional Plugins'] as $category_key => $category_label):
-                    $plugins_in_category = $analysis[$category_key];
-                    if (empty($plugins_in_category)) continue;
-                ?>
-                    <h3><?php echo esc_html($category_label); ?> (<?php echo count($plugins_in_category); ?>)</h3>
-                    <div class="shypdr-plugin-list">
-                        <?php foreach ($plugins_in_category as $plugin): ?>
-                            <div class="shypdr-plugin-card <?php echo esc_attr($plugin['category']); ?>">
-                                <label style="display: flex; align-items: start; cursor: pointer;">
-                                    <input type="checkbox"
-                                           name="shypdr_essential[]"
-                                           value="<?php echo esc_attr($plugin['slug']); ?>"
-                                           <?php checked(in_array($plugin['slug'], $current_essential)); ?>
-                                           style="margin: 4px 10px 0 0;">
-                                    <div style="flex: 1;">
-                                        <div class="shypdr-plugin-name">
-                                            <?php echo esc_html($plugin['name']); ?>
-                                            <span class="shypdr-plugin-score <?php echo esc_attr($plugin['category']); ?>">
-                                                Score: <?php echo esc_html($plugin['score']); ?>
-                                            </span>
-                                        </div>
-                                        <div class="shypdr-plugin-desc"><?php echo esc_html($plugin['description']); ?></div>
-                                        <?php if (!empty($plugin['reasons'])): ?>
-                                            <div class="shypdr-plugin-reasons">
-                                                📊 <?php echo esc_html(implode(' • ', array_slice($plugin['reasons'], 0, 2))); ?>
-                                            </div>
-                                        <?php endif; ?>
-                                    </div>
-                                </label>
-                            </div>
-                        <?php endforeach; ?>
-                    </div>
-                <?php endforeach; ?>
-
-                <p class="submit">
-                    <button type="submit" name="shypdr_save_essential" class="button button-primary button-hero">
-                        💾 Save Essential Plugins
-                    </button>
-                    <a href="<?php echo esc_url(admin_url('options-general.php?page=shypdr-settings')); ?>" class="button button-secondary button-hero" style="margin-left: 10px;">
-                        ← Back to Settings
-                    </a>
-                </p>
+            <form method="post" style="margin: 20px 0;">
+                <?php wp_nonce_field( 'shypdr_rescan_plugins', 'shypdr_rescan_nonce' ); ?>
+                <button type="submit" name="shypdr_rescan" value="1" class="button button-secondary">
+                    <?php esc_html_e( 'Rescan All Plugins', 'samybaxy-hyperdrive' ); ?>
+                </button>
+                <small style="margin-left: 10px; color: #666;"><?php esc_html_e( 'Finds restrictable plugins again. Does not change your choices.', 'samybaxy-hyperdrive' ); ?></small>
             </form>
 
-            <div style="background: #f9f9f9; padding: 20px; margin: 20px 0; border: 1px solid #ddd; border-radius: 4px;">
-                <h3>Cache Statistics</h3>
-                <ul>
-                    <li><strong>URL Detection Cache:</strong> <?php echo esc_html($cache_stats['url_cache_entries']); ?> entries</li>
-                    <li><strong>Content Scan Cache:</strong> <?php echo esc_html($cache_stats['content_cache_entries']); ?> entries</li>
-                    <li><strong>Estimated Cache Size:</strong> <?php echo esc_html($cache_stats['estimated_size_kb']); ?> KB</li>
-                    <li><strong>Object Cache:</strong> <?php echo $cache_stats['using_object_cache'] ? '✓ Enabled (Redis/Memcached)' : '✗ Using transients'; ?></li>
-                </ul>
-            </div>
+            <?php if ( ! empty( $candidates ) ) : ?>
+                <form method="post">
+                    <?php wp_nonce_field( 'shypdr_essential_plugins', 'shypdr_essential_nonce' ); ?>
+
+                    <p>
+                        <?php
+                        printf(
+                            /* translators: 1: number of plugins that can be restricted, 2: number of active plugins */
+                            esc_html__( '%1$d of %2$d active plugins can currently be restricted.', 'samybaxy-hyperdrive' ),
+                            count( $restrictable ),
+                            count( (array) get_option( 'active_plugins', [] ) )
+                        );
+                        ?>
+                    </p>
+
+                    <table class="wp-list-table widefat fixed striped">
+                        <thead>
+                            <tr>
+                                <th style="width: 15%;"><?php esc_html_e( 'Never restrict', 'samybaxy-hyperdrive' ); ?></th>
+                                <th style="width: 30%;"><?php esc_html_e( 'Plugin', 'samybaxy-hyperdrive' ); ?></th>
+                                <th style="width: 35%;"><?php esc_html_e( 'Why it can be restricted', 'samybaxy-hyperdrive' ); ?></th>
+                                <th style="width: 20%;"><?php esc_html_e( 'Now', 'samybaxy-hyperdrive' ); ?></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ( $candidates as $slug => $candidate ) : ?>
+                                <?php
+                                $slug = (string) $slug;
+                                $needed_by = $always_loaded[ $slug ] ?? '';
+                                ?>
+                                <tr>
+                                    <td>
+                                        <input type="checkbox" id="shypdr-essential-<?php echo esc_attr( $slug ); ?>" name="shypdr_essential[]" value="<?php echo esc_attr( $slug ); ?>" <?php checked( in_array( $slug, $essential, true ) ); ?>>
+                                    </td>
+                                    <td>
+                                        <label for="shypdr-essential-<?php echo esc_attr( $slug ); ?>">
+                                            <strong><?php echo esc_html( $names[ $slug ] ?? $slug ); ?></strong><br>
+                                            <code><?php echo esc_html( $slug ); ?></code>
+                                        </label>
+                                    </td>
+                                    <td><?php echo esc_html( self::describe_restrictable_reason( $candidate, $names ) ); ?></td>
+                                    <td>
+                                        <?php
+                                        if ( '' !== $needed_by ) {
+                                            printf(
+                                                /* translators: %s: plugin name */
+                                                esc_html__( 'Always loads: %s requires it', 'samybaxy-hyperdrive' ),
+                                                esc_html( $names[ $needed_by ] ?? $needed_by )
+                                            );
+                                        } elseif ( in_array( $slug, $restrictable, true ) ) {
+                                            esc_html_e( 'Loads only where needed', 'samybaxy-hyperdrive' );
+                                        } else {
+                                            esc_html_e( 'Always loads', 'samybaxy-hyperdrive' );
+                                        }
+                                        ?>
+                                    </td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+
+                    <p class="submit">
+                        <button type="submit" name="shypdr_save_essential" value="1" class="button button-primary button-hero">
+                            <?php esc_html_e( 'Save Essential Plugins', 'samybaxy-hyperdrive' ); ?>
+                        </button>
+                    </p>
+                </form>
+            <?php endif; ?>
         </div>
         <?php
+    }
+
+    /**
+     * Explain why a plugin is in the restrictable list.
+     *
+     * @param array $candidate Entry of SHYPDR_Plugin_Scanner::get_restrictable_candidates()
+     * @param array $names Slug => plugin name
+     * @return string
+     */
+    private static function describe_restrictable_reason( $candidate, $names ) {
+        $parent = $names[ $candidate['parent'] ] ?? $candidate['parent'];
+        switch ( $candidate['reason'] ) {
+            case 'ecosystem':
+                return __( 'Large plugin that most pages do not need', 'samybaxy-hyperdrive' );
+            case 'dependency':
+                /* translators: %s: plugin name */
+                return sprintf( __( 'Add-on that requires %s', 'samybaxy-hyperdrive' ), $parent );
+            case 'name':
+                /* translators: %s: plugin name */
+                return sprintf( __( 'Its folder name marks it as an add-on of %s', 'samybaxy-hyperdrive' ), $parent );
+            default:
+                return __( 'Added by the shypdr_manual_restrictable option', 'samybaxy-hyperdrive' );
+        }
     }
 
     /**
@@ -1456,7 +1484,7 @@ class SHYPDR_Main {
 
             <div class="notice notice-info">
                 <p><strong><?php esc_html_e( 'About Plugin Dependencies', 'samybaxy-hyperdrive' ); ?></strong></p>
-                <p><?php esc_html_e( 'Dependencies are automatically detected by analyzing plugin headers, code patterns, and ecosystem relationships. When a plugin is loaded, all its dependencies are automatically loaded too.', 'samybaxy-hyperdrive' ); ?></p>
+                <p><?php esc_html_e( 'Dependencies are automatically detected by analyzing plugin headers, plugin names, and ecosystem relationships. When a plugin is loaded, all its dependencies are automatically loaded too.', 'samybaxy-hyperdrive' ); ?></p>
             </div>
 
             <!-- Statistics -->
@@ -1485,7 +1513,7 @@ class SHYPDR_Main {
                     <button type="submit" name="shypdr_rebuild_dependencies" class="button button-primary" onclick="return confirm('<?php echo esc_js( __( 'Rebuild dependency map? This will scan all active plugins.', 'samybaxy-hyperdrive' ) ); ?>');">
                         <?php esc_html_e( '🔄 Rebuild Dependency Map', 'samybaxy-hyperdrive' ); ?>
                     </button>
-                    <small style="margin-left: 10px; color: #666;"><?php esc_html_e( 'Detection method: Heuristic scanning (plugin headers, code analysis, patterns)', 'samybaxy-hyperdrive' ); ?></small>
+                    <small style="margin-left: 10px; color: #666;"><?php esc_html_e( 'Detection method: plugin headers, naming patterns and known ecosystems', 'samybaxy-hyperdrive' ); ?></small>
                 </form>
             </div>
 
@@ -1538,7 +1566,7 @@ class SHYPDR_Main {
                 <h3><?php esc_html_e( 'How Dependencies Are Detected', 'samybaxy-hyperdrive' ); ?></h3>
                 <ul>
                     <li><strong><?php esc_html_e( 'WordPress 6.5+ Headers:', 'samybaxy-hyperdrive' ); ?></strong> <?php esc_html_e( 'Reads "Requires Plugins" header from plugin files', 'samybaxy-hyperdrive' ); ?></li>
-                    <li><strong><?php esc_html_e( 'Code Analysis:', 'samybaxy-hyperdrive' ); ?></strong> <?php esc_html_e( 'Detects class_exists(), defined() checks for parent plugins', 'samybaxy-hyperdrive' ); ?></li>
+                    <li><strong><?php esc_html_e( 'Code Analysis:', 'samybaxy-hyperdrive' ); ?></strong> <?php esc_html_e( 'A plugin whose main file mentions another one loads together with it, but is never unloaded for that reason alone', 'samybaxy-hyperdrive' ); ?></li>
                     <li><strong><?php esc_html_e( 'Naming Patterns:', 'samybaxy-hyperdrive' ); ?></strong> <?php esc_html_e( '"jet-*" depends on "jet-engine", "woocommerce-*" depends on "woocommerce"', 'samybaxy-hyperdrive' ); ?></li>
                     <li><strong><?php esc_html_e( 'Known Ecosystems:', 'samybaxy-hyperdrive' ); ?></strong> <?php esc_html_e( 'Built-in knowledge of major plugin families (Elementor, WooCommerce, LearnPress, etc.)', 'samybaxy-hyperdrive' ); ?></li>
                 </ul>
@@ -1628,7 +1656,7 @@ class SHYPDR_Main {
                 <?php if ( ! empty( $no_savings ) ) : ?>
                     <div style="background: #fff3cd; padding: 20px; margin: 20px 0; border-left: 4px solid #f0ad4e; box-shadow: 0 1px 1px rgba(0,0,0,.04);">
                         <h2 style="margin-top: 0;"><?php esc_html_e( 'Patterns where filtering is not helping', 'samybaxy-hyperdrive' ); ?></h2>
-                        <p><?php esc_html_e( 'These URL patterns consistently show 0% reduction across 3+ samples. Filtering overhead on these pages may exceed the savings — consider adding them to the manual unrestricted list, or reviewing whether the right plugins are detected as restrictable.', 'samybaxy-hyperdrive' ); ?></p>
+                        <p><?php esc_html_e( 'These URL patterns consistently show 0% reduction across 3+ samples. Filtering overhead on these pages may exceed the savings — check on the Essential Plugins tab which plugins can be restricted.', 'samybaxy-hyperdrive' ); ?></p>
                         <ul style="margin: 10px 0 0 20px;">
                             <?php foreach ( $no_savings as $row ) : ?>
                                 <li>

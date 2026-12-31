@@ -124,7 +124,7 @@ class SHYPDR_Content_Analyzer {
     ];
 
     /**
-     * Elementor widget to plugin mapping
+     * Elementor widget to plugin mapping, exact names
      */
     private static $elementor_widget_map = [
         // WooCommerce widgets
@@ -158,12 +158,6 @@ class SHYPDR_Content_Analyzer {
         'woocommerce-breadcrumb' => 'woocommerce',
         'woocommerce-notices' => 'woocommerce',
 
-        // JetWooBuilder widgets
-        'jet-woo' => 'jet-woo-builder',
-        'jet-single-' => 'jet-woo-builder', // Prefix match
-        'jet-cart-' => 'jet-woo-builder',
-        'jet-checkout-' => 'jet-woo-builder',
-
         // JetEngine widgets
         'jet-listing-grid' => 'jet-engine',
         'jet-listing-dynamic-field' => 'jet-engine',
@@ -177,7 +171,6 @@ class SHYPDR_Content_Analyzer {
 
         // JetElements widgets
         'jet-elements' => 'jet-elements',
-        'jet-animated-' => 'jet-elements',
         'jet-carousel' => 'jet-elements',
         'jet-slider' => 'jet-elements',
         'jet-team-member' => 'jet-elements',
@@ -188,7 +181,6 @@ class SHYPDR_Content_Analyzer {
 
         // JetBlocks widgets
         'jet-blocks' => 'jet-blocks',
-        'jet-auth-' => 'jet-blocks',
         'jet-nav-menu' => 'jet-blocks',
         'jet-breadcrumbs' => 'jet-blocks',
         'jet-hamburger-panel' => 'jet-blocks',
@@ -204,7 +196,6 @@ class SHYPDR_Content_Analyzer {
 
         // JetSmartFilters widgets
         'jet-smart-filters' => 'jet-smart-filters',
-        'jet-smart-filters-' => 'jet-smart-filters',
 
         // JetSearch widgets
         'jet-ajax-search' => 'jet-search',
@@ -216,7 +207,6 @@ class SHYPDR_Content_Analyzer {
 
         // JetPopup
         'jet-popup' => 'jet-popup',
-        'jet-popup-' => 'jet-popup',
 
         // JetTricks widgets
         'jet-tricks' => 'jet-tricks',
@@ -232,18 +222,10 @@ class SHYPDR_Content_Analyzer {
 
         // JetReviews
         'jet-reviews' => 'jet-reviews',
-        'jet-reviews-' => 'jet-reviews',
-
-        // JetCompareWishlist
-        'jet-compare-' => 'jet-compare-wishlist',
-        'jet-wishlist-' => 'jet-compare-wishlist',
 
         // Fluent Forms
         'fluentform' => 'fluentform',
         'fluent-form-widget' => 'fluentform',
-
-        // FluentCRM
-        'fluentcrm-' => 'fluent-crm',
 
         // Presto Player (Video Player)
         'presto_video' => 'presto-player',
@@ -259,6 +241,30 @@ class SHYPDR_Content_Analyzer {
         // Video Players
         'video' => null, // Standard WP video
         'video-player' => null,
+    ];
+
+    /**
+     * Beginnings of Elementor widget names. Longer ones come first, because the
+     * first match wins. The name without the trailing dash matches too.
+     */
+    private static $elementor_widget_prefixes = [
+        'jet-woo-product-gallery-' => 'jet-woo-product-gallery',
+        'jet-smart-filters-' => 'jet-smart-filters',
+        'jet-myaccount-' => 'jet-woo-builder',
+        'jet-checkout-' => 'jet-woo-builder',
+        'jet-thankyou-' => 'jet-woo-builder',
+        'jet-animated-' => 'jet-elements',
+        'jet-wishlist-' => 'jet-compare-wishlist',
+        'woocommerce-' => 'woocommerce',
+        'jet-compare-' => 'jet-compare-wishlist',
+        'jet-reviews-' => 'jet-reviews',
+        'jet-single-' => 'jet-woo-builder',
+        'jet-popup-' => 'jet-popup',
+        'fluentcrm-' => 'fluent-crm',
+        'jet-cart-' => 'jet-woo-builder',
+        'jet-auth-' => 'jet-blocks',
+        'jet-woo-' => 'jet-woo-builder',
+        'wc-' => 'woocommerce',
     ];
 
     /**
@@ -366,144 +372,512 @@ class SHYPDR_Content_Analyzer {
             return [];
         }
 
-        $required = [];
+        return self::finish_list(array_merge(self::analyze_content($post), self::get_shared_requirements($post)));
+    }
 
-        // Layer 1: Post type detection
-        $post_type_plugins = self::detect_from_post_type($post->post_type);
-        $required = array_merge($required, $post_type_plugins);
+    /**
+     * Plugins that a post needs because of what is in it, including the saved
+     * templates it embeds.
+     *
+     * @param WP_Post $post Post object
+     * @return array Required plugin slugs
+     */
+    public static function analyze_content($post) {
+        $document = self::get_document($post);
 
-        // Layer 2: Shortcode detection in content
-        $shortcode_plugins = self::detect_shortcodes($post->post_content);
-        $required = array_merge($required, $shortcode_plugins);
+        $required = array_merge(
+            $document['plugins'],
+            self::detect_from_template($post->ID),
+            self::get_template_plugins($document['references'])
+        );
 
-        // Layer 3: Elementor widget detection
-        $elementor_plugins = self::detect_elementor_widgets($post_id);
-        $required = array_merge($required, $elementor_plugins);
+        return self::finish_list($required);
+    }
 
-        // Layer 4: Gutenberg block detection
-        $block_plugins = self::detect_gutenberg_blocks($post->post_content);
-        $required = array_merge($required, $block_plugins);
+    /**
+     * Plugins that a post needs because of its post type and the theme-builder
+     * templates that are displayed for it.
+     *
+     * @param WP_Post $post Post object
+     * @return array Required plugin slugs
+     */
+    public static function get_shared_requirements($post) {
+        return self::finish_list(array_merge(
+            self::detect_from_post_type($post->post_type),
+            self::detect_from_theme_builder_templates($post->ID, $post->post_type)
+        ));
+    }
 
-        // Layer 5: Page template detection
-        $template_plugins = self::detect_from_template($post_id);
-        $required = array_merge($required, $template_plugins);
+    /**
+     * Turn collected plugin slugs into a clean list. Plugins with two possible
+     * folder names are listed under both: the maps above know only one.
+     *
+     * @param array $plugins Plugin slugs, possibly with duplicates and empty values
+     * @return array
+     */
+    public static function finish_list($plugins) {
+        return SHYPDR_Dependency_Detector::with_aliases(array_values(array_unique(array_filter($plugins))));
+    }
 
-        // Layer 6: Theme builder template detection (JetThemeCore, Elementor Pro)
-        $theme_builder_plugins = self::detect_from_theme_builder_templates($post_id, $post->post_type);
-        $required = array_merge($required, $theme_builder_plugins);
+    /**
+     * Published templates by ID: ['kind' => post type, 'type' => Elementor
+     * template type, 'scope' => see get_template_scope()]. Built once per request.
+     *
+     * @var array|null
+     */
+    private static $templates = null;
 
-        // Dedupe and return
-        return array_unique(array_filter($required));
+    /**
+     * Results of scan_document() for templates, by ID
+     *
+     * @var array
+     */
+    private static $template_documents = [];
+
+    /**
+     * Forget everything read about templates, after one of them changed.
+     */
+    public static function flush_templates() {
+        self::$templates = null;
+        self::$template_documents = [];
     }
 
     /**
      * Detect plugins from theme builder templates
      * Handles JetThemeCore, Elementor Pro Theme Builder, etc.
      *
+     * Templates without display conditions (saved sections, listing items) are not
+     * shown by themselves. They count for the posts that embed them, see
+     * scan_document().
+     *
      * @param int $post_id Post ID
      * @param string $post_type Post type
      * @return array Required plugins
      */
     public static function detect_from_theme_builder_templates($post_id, $post_type) {
-        $plugins = [];
+        $matching = [];
+        foreach (self::get_templates() as $template_id => $template) {
+            if (self::template_applies($template, (int) $post_id, $post_type)) {
+                $matching[] = $template_id;
+            }
+        }
+        return self::get_template_plugins($matching);
+    }
 
-        // Get all theme builder templates that might apply
-        $template_types = [
-            'elementor_library',  // Elementor Pro templates
-            'jet-theme-core',     // JetThemeCore templates
-            'jet-engine',         // JetEngine listing templates
+    /**
+     * Plugins of templates that can show up on any URL, or on URLs that cannot
+     * be told from the address.
+     *
+     * @return array Required plugins
+     */
+    public static function get_sitewide_template_plugins() {
+        // Single post templates are found through the post's slug. A structure like
+        // /archives/123/ has none in it.
+        $posts_have_slugs = strpos((string) get_option('permalink_structure', ''), '%postname%') !== false;
+
+        // A loader up to 6.1.10 looks up only the last part of the address, so it
+        // cannot tell a product category. It can still be running when the
+        // mu-plugins folder is read-only.
+        $loader_finds_archives = !defined('SHYPDR_MU_LOADER_VERSION') || version_compare(SHYPDR_MU_LOADER_VERSION, '6.1.11', '>=');
+
+        $matching = self::get_references_outside_posts();
+        foreach (self::get_templates() as $template_id => $template) {
+            $scope = $template['scope'];
+            if ($scope['sitewide'] ||
+                (!$loader_finds_archives && $scope['product_archive']) ||
+                ($template['kind'] === 'elementor_library' && in_array($template['type'], ['header', 'footer'], true)) ||
+                (!$posts_have_slugs && ($scope['singular'] || isset($scope['types']['post']) || $scope['taxonomies'] || $scope['posts']))) {
+                $matching[] = $template_id;
+            }
+        }
+        return self::get_template_plugins($matching);
+    }
+
+    /**
+     * Plugins of templates displayed in one of the places that have no post.
+     *
+     * @param string $place 'front' or 'product_archive'
+     * @return array Required plugins
+     */
+    public static function get_template_plugins_for($place) {
+        $matching = [];
+        foreach (self::get_templates() as $template_id => $template) {
+            if ($template['scope'][$place]) {
+                $matching[] = $template_id;
+            }
+        }
+        return self::get_template_plugins($matching);
+    }
+
+    /**
+     * Plugins needed by templates, including the templates embedded in them.
+     *
+     * @param array $template_ids Post IDs; those that are not templates are ignored
+     * @return array Required plugins
+     */
+    private static function get_template_plugins(array $template_ids) {
+        if (empty($template_ids)) {
+            return [];
+        }
+
+        $templates = self::get_templates();
+        $plugins = [];
+        $seen = [];
+        while ($template_ids) {
+            $template_id = array_pop($template_ids);
+            if (isset($seen[$template_id]) || !isset($templates[$template_id])) {
+                continue;
+            }
+            $seen[$template_id] = true;
+
+            $post = get_post($template_id);
+            if ($post) {
+                $document = self::get_document($post);
+                $plugins = array_merge($plugins, $document['plugins']);
+                $template_ids = array_merge($template_ids, $document['references']);
+            }
+        }
+        return array_values(array_unique($plugins));
+    }
+
+    /**
+     * Load the list of published templates and where they are displayed.
+     *
+     * @return array
+     */
+    private static function get_templates() {
+        global $wpdb;
+
+        if (self::$templates !== null) {
+            return self::$templates;
+        }
+        self::$templates = [];
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Theme builder template detection, custom post types not available via WP_Query in this context
+        $rows = $wpdb->get_results(
+            "SELECT ID, post_type FROM {$wpdb->posts}
+             WHERE post_type IN ('elementor_library', 'jet-theme-core', 'jet-engine')
+             AND post_status = 'publish'",
+            ARRAY_A
+        );
+
+        // Only the small meta values: a template's own data can be megabytes, and
+        // most templates turn out not to matter.
+        $meta = [];
+        foreach (array_chunk(array_map('intval', array_column($rows, 'ID')), 500) as $ids) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- IDs are integers
+            $values = $wpdb->get_results(
+                "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta}
+                 WHERE meta_key IN ('_conditions', '_elementor_conditions', '_elementor_template_type')
+                 AND post_id IN (" . implode(',', $ids) . ")",
+                ARRAY_A
+            );
+            foreach ($values as $value) {
+                $meta[(int) $value['post_id']][$value['meta_key']] = maybe_unserialize($value['meta_value']);
+            }
+        }
+
+        foreach ($rows as $row) {
+            $template_id = (int) $row['ID'];
+            // JetThemeCore stores conditions in '_conditions'
+            $conditions = $meta[$template_id]['_conditions'] ?? '';
+            if (!$conditions) {
+                $conditions = $meta[$template_id]['_elementor_conditions'] ?? '';
+            }
+            $scope = self::get_template_scope($conditions);
+            if (empty($conditions) && $row['post_type'] === 'jet-theme-core') {
+                // JetThemeCore also keeps assignments elsewhere, so no conditions
+                // here does not prove that the template is unused.
+                $scope['singular'] = true;
+            }
+            self::$templates[$template_id] = [
+                'kind'  => $row['post_type'],
+                'type'  => $meta[$template_id]['_elementor_template_type'] ?? '',
+                'scope' => $scope,
+            ];
+        }
+
+        return self::$templates;
+    }
+
+    /**
+     * Read a template's display conditions.
+     *
+     * Elementor Pro stores strings: include/general, include/singular/page,
+     * include/singular/post/12, include/singular/in_category/7,
+     * include/archive/category, include/product_archive, exclude/... Exclusions
+     * are ignored and what is not recognised counts for more pages, never for
+     * fewer: a wrong answer then only loads a plugin too many.
+     *
+     * @param mixed $conditions Conditions, or empty
+     * @return array {
+     *     sitewide:        displayed on URLs that cannot be told in advance
+     *     singular:        displayed on posts of every type
+     *     types:           post types as keys
+     *     posts:           post IDs as keys
+     *     taxonomies:      taxonomy names as keys: posts of the types they belong to
+     *     hierarchical:    displayed on posts of hierarchical types
+     *     front:           displayed on the front page
+     *     product_archive: displayed on the shop page and product categories
+     *     unreadable:      conditions in an unknown format, as text
+     * }
+     */
+    private static function get_template_scope($conditions) {
+        $scope = [
+            'sitewide'        => false,
+            'singular'        => false,
+            'types'           => [],
+            'posts'           => [],
+            'taxonomies'      => [],
+            'hierarchical'    => false,
+            'front'           => false,
+            'product_archive' => false,
+            'unreadable'      => '',
         ];
 
-        foreach ($template_types as $template_type) {
-            $templates = self::get_applicable_templates($template_type, $post_type);
-            foreach ($templates as $template_id) {
-                // Analyze each template's Elementor data
-                $template_plugins = self::detect_elementor_widgets($template_id);
-                $plugins = array_merge($plugins, $template_plugins);
+        if (empty($conditions)) {
+            return $scope;
+        }
 
-                // Also check template content for shortcodes/blocks
-                $template = get_post($template_id);
-                if ($template) {
-                    $plugins = array_merge($plugins, self::detect_shortcodes($template->post_content));
-                    $plugins = array_merge($plugins, self::detect_gutenberg_blocks($template->post_content));
+        foreach ((array) $conditions as $condition) {
+            $parts = is_string($condition) ? explode('/', trim($condition, '/')) : [];
+            $verb = $parts[0] ?? '';
+            if ($verb === 'exclude') {
+                continue;
+            }
+            if ($verb !== 'include') {
+                $scope['unreadable'] = (string) wp_json_encode($conditions);
+                continue;
+            }
+
+            $group = $parts[1] ?? '';
+            $name = $parts[2] ?? '';
+            $id = (int) ($parts[3] ?? 0);
+
+            if ($group === 'product_archive') {
+                $scope['product_archive'] = true;
+            } elseif ($group !== 'singular') {
+                // 'product' and other groups named after a post type
+                if ($group !== 'general' && $group !== 'archive' && post_type_exists($group)) {
+                    $scope['types'][$group] = true;
+                } else {
+                    $scope['sitewide'] = true;
+                }
+            } elseif ($name === 'front_page') {
+                $scope['front'] = true;
+            } elseif ($name === 'not_found404') {
+                $scope['sitewide'] = true;
+            } elseif ($name === 'child_of' || $name === 'any_child_of') {
+                $scope['hierarchical'] = true;
+            } elseif ($name !== '' && post_type_exists($name)) {
+                if ($id > 0) {
+                    $scope['posts'][$id] = true;
+                } else {
+                    $scope['types'][$name] = true;
+                }
+            } else {
+                $taxonomy = strpos($name, 'in_') === 0 ? preg_replace('/_children$/', '', substr($name, 3)) : '';
+                if ($taxonomy !== '' && taxonomy_exists($taxonomy)) {
+                    $scope['taxonomies'][$taxonomy] = true;
+                } else {
+                    $scope['singular'] = true;
                 }
             }
         }
 
-        return $plugins;
+        return $scope;
     }
 
     /**
-     * Get applicable theme builder templates for a post type
+     * Check if a template is displayed for a post
      *
-     * @param string $template_type Template post type
-     * @param string $target_post_type Target post type
-     * @return array Template IDs
-     */
-    private static function get_applicable_templates($template_type, $target_post_type) {
-        global $wpdb;
-
-        $templates = [];
-
-        // Get all published templates of this type
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Theme builder template detection, custom post types not available via WP_Query in this context
-        $results = $wpdb->get_results($wpdb->prepare(
-            "SELECT ID FROM {$wpdb->posts}
-             WHERE post_type = %s
-             AND post_status = 'publish'",
-            $template_type
-        ), ARRAY_A);
-
-        foreach ($results as $row) {
-            $template_id = $row['ID'];
-
-            // Check template conditions (varies by plugin)
-            // JetThemeCore stores conditions in postmeta
-            $conditions = get_post_meta($template_id, '_conditions', true);
-            if (!$conditions) {
-                $conditions = get_post_meta($template_id, '_elementor_conditions', true);
-            }
-
-            // If no conditions, or conditions include this post type, include the template
-            if (empty($conditions) || self::template_applies_to_post_type($conditions, $target_post_type)) {
-                $templates[] = $template_id;
-            }
-        }
-
-        return $templates;
-    }
-
-    /**
-     * Check if template conditions apply to a post type
-     *
-     * @param mixed $conditions Template conditions
+     * @param array $template Entry of get_templates()
+     * @param int $post_id Post ID
      * @param string $post_type Post type
      * @return bool
      */
-    private static function template_applies_to_post_type($conditions, $post_type) {
-        // Simple check - if conditions contain the post type or 'all', return true
-        if (is_array($conditions)) {
-            $conditions = json_encode($conditions);
+    private static function template_applies(array $template, $post_id, $post_type) {
+        $scope = $template['scope'];
+
+        if ($scope['singular'] || isset($scope['types'][$post_type]) || isset($scope['posts'][$post_id])) {
+            return true;
+        }
+        if ($scope['taxonomies'] && array_intersect(array_keys($scope['taxonomies']), get_object_taxonomies($post_type))) {
+            return true;
+        }
+        if ($scope['hierarchical'] && is_post_type_hierarchical($post_type)) {
+            return true;
         }
 
-        if (is_string($conditions)) {
-            // Check for common patterns
-            if (strpos($conditions, 'all') !== false) {
-                return true;
-            }
-            if (strpos($conditions, $post_type) !== false) {
-                return true;
-            }
-            // Shop page conditions
-            if ($post_type === 'page' && strpos($conditions, 'shop') !== false) {
-                return true;
-            }
-            if ($post_type === 'product' && strpos($conditions, 'product') !== false) {
-                return true;
+        // Conditions of other plugins: look for the post type or 'all' in the text
+        $text = $scope['unreadable'];
+        return $text !== '' && (
+            strpos($text, 'all') !== false ||
+            strpos($text, $post_type) !== false ||
+            ($post_type === 'page' && strpos($text, 'shop') !== false)
+        );
+    }
+
+    /**
+     * Templates embedded in something other than a post: classic and block
+     * widgets, theme settings, menu items (mega menus), block theme templates and
+     * JetThemeCore's own list of assignments. These can be on any page.
+     *
+     * @return array Template IDs
+     */
+    private static function get_references_outside_posts() {
+        global $wpdb;
+
+        if (empty(self::get_templates())) {
+            return [];
+        }
+
+        $found = ['widgets' => [], 'texts' => [], 'numbers' => []];
+        foreach (['widget_elementor-library', 'widget_text', 'widget_custom_html', 'widget_block', 'theme_mods_' . get_stylesheet()] as $option) {
+            self::collect_values(get_option($option, []), '', $found);
+        }
+        foreach (['jet_site_conditions', 'jet_page_template_conditions'] as $option) {
+            $assignments = get_option($option, []);
+            self::collect_values($assignments, '', $found);
+            if (is_array($assignments)) {
+                // Template IDs are the keys here, below the type of the template
+                array_walk($assignments, function ($templates, $key) use (&$found) {
+                    foreach (array_merge([$key], is_array($templates) ? array_keys($templates) : []) as $id) {
+                        $found['numbers'][(int) $id] = true;
+                    }
+                });
             }
         }
 
-        return false;
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Rebuild only, source for the cache being built
+        $menu_settings = $wpdb->get_col(
+            "SELECT pm.meta_value FROM {$wpdb->postmeta} pm
+             INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id
+             WHERE p.post_type = 'nav_menu_item' AND pm.meta_key NOT LIKE '\\_menu\\_item\\_%'
+             LIMIT 5000"
+        );
+        $block_templates = $wpdb->get_col(
+            "SELECT post_content FROM {$wpdb->posts}
+             WHERE post_type IN ('wp_template', 'wp_template_part', 'wp_block', 'wp_navigation')
+             AND post_status = 'publish'
+             LIMIT 500"
+        );
+        // phpcs:enable
+        foreach ($menu_settings as $value) {
+            self::collect_values(maybe_unserialize($value), '', $found);
+        }
+        foreach ($block_templates as $content) {
+            self::collect_values($content, '', $found);
+        }
+
+        return self::get_references($found);
+    }
+
+    /**
+     * scan_document(), remembering the result for templates: they are asked for
+     * again with every post that shows them.
+     *
+     * @param WP_Post $post Post object
+     * @return array See scan_document()
+     */
+    private static function get_document($post) {
+        $post_id = (int) $post->ID;
+        if (!isset(self::get_templates()[$post_id])) {
+            return self::scan_document($post);
+        }
+        if (!isset(self::$template_documents[$post_id])) {
+            self::$template_documents[$post_id] = self::scan_document($post);
+        }
+        return self::$template_documents[$post_id];
+    }
+
+    /**
+     * Read everything a post or template consists of.
+     *
+     * @param WP_Post $post Post object
+     * @return array ['plugins' => detected plugin slugs, 'references' => IDs of embedded templates]
+     */
+    private static function scan_document($post) {
+        $found = self::read_elementor_data($post->ID);
+        $plugins = array_merge(
+            self::detect_shortcodes($post->post_content),
+            self::detect_gutenberg_blocks($post->post_content),
+            self::map_widgets_to_plugins(array_keys($found['widgets']))
+        );
+
+        // Shortcodes typed into a widget. '[elementor-tag' is Elementor's own
+        // notation for dynamic values.
+        foreach ($found['texts'] as $text) {
+            $plugins = array_merge($plugins, self::detect_shortcodes(str_replace('[elementor-tag', '', $text)));
+        }
+
+        self::collect_values($post->post_content, '', $found);
+
+        return [
+            'plugins'    => self::finish_list($plugins),
+            'references' => array_diff(self::get_references($found), [(int) $post->ID]),
+        ];
+    }
+
+    /**
+     * Setting names that hold sizes, not post IDs
+     */
+    private static $size_settings = [
+        'size' => 1, 'sizes' => 1, 'top' => 1, 'right' => 1, 'bottom' => 1, 'left' => 1, 'width' => 1, 'height' => 1,
+        'horizontal' => 1, 'vertical' => 1, 'blur' => 1, 'spread' => 1, 'speed' => 1, 'duration' => 1, 'delay' => 1,
+        'columns' => 1, 'rows' => 1, '_column_size' => 1, '_inline_size' => 1, 'z_index' => 1, '_z_index' => 1,
+    ];
+
+    /**
+     * Collect texts and numbers from a value of any shape. Every widget names its
+     * template setting differently (template_id, lisitng_id, item_template_id), so
+     * any number that is the ID of a template is taken for a reference to it.
+     *
+     * @param mixed $value Value
+     * @param string $name Setting name
+     * @param array &$found Collected 'texts' and 'numbers' (as keys)
+     */
+    private static function collect_values($value, $name, array &$found) {
+        if (is_array($value)) {
+            foreach ($value as $key => $item) {
+                self::collect_values($item, is_int($key) ? $name : $key, $found);
+            }
+        } elseif (is_int($value) || (is_string($value) && ctype_digit($value))) {
+            if (!isset(self::$size_settings[$name])) {
+                $found['numbers'][(int) $value] = true;
+            }
+        } elseif (is_string($value)) {
+            if (strpos($value, '[') !== false) {
+                $found['texts'][] = $value;
+            }
+            // Attributes of blocks: <!-- wp:jet-engine/listing-grid {"lisitng_id":"55"} -->
+            if (strpos($value, '<!-- wp:') !== false && preg_match_all('/<!-- wp:[a-zA-Z0-9_\/-]+ (\{.*?\}) \/?-->/s', $value, $matches)) {
+                foreach ($matches[1] as $attributes) {
+                    self::collect_values(json_decode($attributes, true), '', $found);
+                }
+            }
+        }
+    }
+
+    /**
+     * Pick the template IDs out of collected values.
+     *
+     * @param array $found Result of collect_values()
+     * @return array Template IDs
+     */
+    private static function get_references(array $found) {
+        $numbers = $found['numbers'];
+        foreach ($found['texts'] as $text) {
+            // [elementor-template id="55"], and dynamic tags with URL-encoded settings
+            if (preg_match_all('/\[[a-zA-Z][^\]]*\]/', $text, $shortcodes)) {
+                preg_match_all('/\d+/', rawurldecode(implode(' ', $shortcodes[0])), $matches);
+                $numbers += array_flip(array_map('intval', $matches[0]));
+            }
+        }
+        if (empty($numbers)) {
+            return [];
+        }
+        return array_keys(array_intersect_key($numbers, self::get_templates()));
     }
 
     /**
@@ -566,27 +940,64 @@ class SHYPDR_Content_Analyzer {
      * @return array Required plugins
      */
     public static function detect_elementor_widgets($post_id) {
-        $plugins = [];
+        return self::map_widgets_to_plugins(array_keys(self::read_elementor_data($post_id)['widgets']));
+    }
 
-        // Check if Elementor data exists
+    /**
+     * Read widget types and setting values from a post's Elementor data
+     *
+     * @param int $post_id Post ID
+     * @return array ['widgets' => widget types as keys, 'texts' => [], 'numbers' => [] as keys]
+     */
+    private static function read_elementor_data($post_id) {
+        $found = ['widgets' => [], 'texts' => [], 'numbers' => []];
+
         $elementor_data = get_post_meta($post_id, '_elementor_data', true);
-        if (empty($elementor_data)) {
-            return $plugins;
-        }
 
         // Decode if JSON string
-        if (is_string($elementor_data)) {
+        if (is_string($elementor_data) && $elementor_data !== '') {
             $elementor_data = json_decode($elementor_data, true);
         }
 
-        if (!is_array($elementor_data)) {
-            return $plugins;
+        if (is_array($elementor_data)) {
+            self::collect_elements($elementor_data, $found);
         }
 
-        // Extract widget types recursively
-        $widget_types = self::extract_elementor_widgets($elementor_data);
+        return $found;
+    }
 
-        // Map widgets to plugins using multi-strategy approach
+    /**
+     * Recursively collect widget types and settings from Elementor data
+     *
+     * @param array $elements Elementor elements array
+     * @param array &$found See read_elementor_data()
+     */
+    private static function collect_elements(array $elements, array &$found) {
+        foreach ($elements as $element) {
+            if (!is_array($element)) {
+                continue;
+            }
+            if (isset($element['widgetType']) && is_string($element['widgetType'])) {
+                $found['widgets'][$element['widgetType']] = true;
+            }
+            if (isset($element['elements']) && is_array($element['elements'])) {
+                self::collect_elements($element['elements'], $found);
+            }
+            // The rest holds the settings and, for global widgets, 'templateID'
+            unset($element['id'], $element['elType'], $element['widgetType'], $element['elements']);
+            self::collect_values($element, '', $found);
+        }
+    }
+
+    /**
+     * Map widget types to the plugins that provide them
+     *
+     * @param array $widget_types Widget types
+     * @return array Required plugins
+     */
+    private static function map_widgets_to_plugins(array $widget_types) {
+        $plugins = [];
+
         foreach ($widget_types as $widget_type) {
             $widget_type_lower = strtolower($widget_type);
 
@@ -596,29 +1007,24 @@ class SHYPDR_Content_Analyzer {
                 continue;
             }
 
-            // Strategy 2: Check prefix matches in known mapping
-            $found = false;
-            foreach (self::$elementor_widget_map as $prefix => $plugin) {
-                if (substr($prefix, -1) === '-' && strpos($widget_type_lower, rtrim($prefix, '-')) === 0) {
+            // Strategy 2: Check known beginnings of widget names
+            foreach (self::$elementor_widget_prefixes as $prefix => $plugin) {
+                if (strpos($widget_type_lower . '-', $prefix) === 0) {
                     $plugins[] = $plugin;
-                    $found = true;
                     break;
                 }
             }
 
-            if ($found) {
-                continue;
-            }
-
             // Strategy 3: Intelligent prefix matching against active plugins
-            // Extract potential plugin prefix from widget name (e.g., "presto_video" → "presto")
-            $discovered = self::discover_plugin_from_widget($widget_type);
+            // Extract potential plugin prefix from widget name (e.g., "presto_video" → "presto").
+            // Also after a known beginning, which can be shared by several plugins.
+            $discovered = self::discover_plugin_from_widget($widget_type_lower);
             if ($discovered) {
                 $plugins[] = $discovered;
             }
         }
 
-        return $plugins;
+        return array_values(array_unique($plugins));
     }
 
     /**
@@ -707,40 +1113,6 @@ class SHYPDR_Content_Analyzer {
         }
 
         return null;
-    }
-
-    /**
-     * Recursively extract widget types from Elementor data
-     *
-     * @param array $elements Elementor elements array
-     * @return array Widget types found
-     */
-    private static function extract_elementor_widgets($elements) {
-        $widgets = [];
-
-        if (!is_array($elements)) {
-            return $widgets;
-        }
-
-        foreach ($elements as $element) {
-            if (!is_array($element)) {
-                continue;
-            }
-
-            // Check if this is a widget
-            if (isset($element['widgetType'])) {
-                $widgets[] = $element['widgetType'];
-            } elseif (isset($element['elType']) && $element['elType'] === 'widget' && isset($element['widgetType'])) {
-                $widgets[] = $element['widgetType'];
-            }
-
-            // Recurse into elements
-            if (isset($element['elements']) && is_array($element['elements'])) {
-                $widgets = array_merge($widgets, self::extract_elementor_widgets($element['elements']));
-            }
-        }
-
-        return $widgets;
     }
 
     /**
@@ -1026,9 +1398,7 @@ class SHYPDR_Content_Analyzer {
                 'plugins' => self::detect_shortcodes($post->post_content)
             ],
             'elementor_widgets' => [
-                'found' => self::extract_elementor_widgets(
-                    json_decode(get_post_meta($post_id, '_elementor_data', true), true) ?: []
-                ),
+                'found' => array_keys(self::read_elementor_data($post_id)['widgets']),
                 'plugins' => self::detect_elementor_widgets($post_id)
             ],
             'gutenberg_blocks' => [

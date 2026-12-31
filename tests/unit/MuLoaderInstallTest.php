@@ -115,6 +115,27 @@ final class MuLoaderInstallTest extends UnitTestCase {
         $this->assertTrue(shypdr_is_mu_loader_active());
     }
 
+    public function test_settings_page_does_not_claim_filtering_on_multisite() {
+        $this->boot();
+        shypdr_install_mu_loader();
+        $this->assertStringContainsString('Real Filtering Enabled', $this->settingsPage());
+        $GLOBALS['MULTISITE'] = true;
+        $html = $this->settingsPage();
+        $this->assertStringNotContainsString('Real Filtering Enabled', $html);
+        $this->assertStringContainsString('Multisite networks are not supported yet', $html);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_settings_page_does_not_claim_filtering_with_the_kill_switch() {
+        define('SHYPDR_DISABLE', true);
+        $this->boot();
+        shypdr_install_mu_loader();
+        $html = $this->settingsPage();
+        $this->assertStringNotContainsString('Real Filtering Enabled', $html);
+        $this->assertStringContainsString('SHYPDR_DISABLE is set', $html);
+    }
+
     public function test_s03_notice_shows_only_fixed_messages() {
         $this->boot();
         $_GET['shypdr_mu_error'] = 'Call 555-0100 to restore your site';

@@ -6,9 +6,14 @@
  *
  * Layer 1: WordPress 6.5+ native WP_Plugin_Dependencies (most authoritative)
  * Layer 2: "Requires Plugins" header parsing (for WP < 6.5 or fallback)
- * Layer 3: Code analysis for common dependency patterns
+ * Layer 3: Code analysis for mentions of other plugins (kept apart, see below)
  * Layer 4: Known plugin ecosystem relationships (hardcoded fallback)
  * Layer 5: Heuristic-based implicit dependency detection (naming patterns)
+ *
+ * Layers 1, 2, 4 and 5 are real dependencies ('depends_on'). A plugin that only
+ * mentions another one in its code ('mentions') is not an add-on of it: it never
+ * becomes restrictable for that reason. The mention still counts when the plugin
+ * is restrictable for another reason; it then loads along with what it mentions.
  *
  * Time Complexity:
  * - get_dependency_map(): O(1) amortized (cached in static + database)
@@ -67,6 +72,32 @@ class SHYPDR_Dependency_Detector {
      * @var bool|null
      */
     private static $wp_deps_available = null;
+
+    /**
+     * Plugins that exist under more than one folder name. The MU-loader has its
+     * own copy ($slug_aliases).
+     *
+     * @var array
+     */
+    private static $slug_aliases = [
+        'affiliatewp'  => 'affiliate-wp',
+        'affiliate-wp' => 'affiliatewp',
+    ];
+
+    /**
+     * Add the other folder name of every plugin in a list that has one.
+     *
+     * @param array $slugs Plugin slugs
+     * @return array
+     */
+    public static function with_aliases( $slugs ) {
+        foreach ( $slugs as $slug ) {
+            if ( isset( self::$slug_aliases[ $slug ] ) ) {
+                $slugs[] = self::$slug_aliases[ $slug ];
+            }
+        }
+        return array_values( array_unique( $slugs ) );
+    }
 
     /**
      * Known ecosystem patterns for fallback/validation
@@ -339,6 +370,7 @@ class SHYPDR_Dependency_Detector {
      *               [
      *                   'plugin-slug' => [
      *                       'depends_on' => ['parent-1', 'parent-2'],
+     *                       'mentions' => ['maybe-used-1'], // optional
      *                       'plugins_depending' => ['child-1', 'child-2'],
      *                       'source' => 'wp_core|header|code|pattern|ecosystem'
      *                   ]
@@ -411,6 +443,19 @@ class SHYPDR_Dependency_Detector {
             }
         }
 
+        // Point dependencies at the folder name that is active on this site
+        $active_slugs = array_map( [ __CLASS__, 'get_plugin_slug' ], $active_plugins );
+        foreach ( $dependency_map as $slug => $data ) {
+            foreach ( $data['depends_on'] as $i => $parent ) {
+                $alias = self::$slug_aliases[ $parent ] ?? '';
+                if ( '' !== $alias && $alias !== $slug && ! in_array( $parent, $active_slugs, true ) && in_array( $alias, $active_slugs, true ) ) {
+                    $dependency_map[ $slug ]['depends_on'][ $i ] = $alias;
+                }
+            }
+        }
+
+        $mentions = self::find_mentions( $active_plugins );
+
         // Build reverse dependencies (who depends on this plugin)
         // Time: O(n * d) where d = avg dependencies per plugin
         foreach ( $dependency_map as $plugin => $data ) {
@@ -430,6 +475,21 @@ class SHYPDR_Dependency_Detector {
 
         // Layer 5: Merge with known ecosystems for validation
         $dependency_map = self::merge_known_ecosystems( $dependency_map, $active_plugins );
+
+        foreach ( $mentions as $slug => $mentioned ) {
+            $mentioned = array_values( array_diff( $mentioned, $dependency_map[ $slug ]['depends_on'] ?? [] ) );
+            if ( empty( $mentioned ) ) {
+                continue;
+            }
+            if ( ! isset( $dependency_map[ $slug ] ) ) {
+                $dependency_map[ $slug ] = [
+                    'depends_on'        => [],
+                    'plugins_depending' => [],
+                    'source'            => 'code',
+                ];
+            }
+            $dependency_map[ $slug ]['mentions'] = $mentioned;
+        }
 
         // Detect and flag circular dependencies
         $circular = self::detect_circular_dependencies( $dependency_map );
@@ -522,13 +582,7 @@ class SHYPDR_Dependency_Detector {
             $dependencies = array_merge( $dependencies, $requires_plugins );
         }
 
-        // Method 2: Analyze plugin code for common dependency patterns
-        $code_dependencies = self::analyze_code_dependencies( $plugin_file );
-        if ( ! empty( $code_dependencies ) ) {
-            $dependencies = array_merge( $dependencies, $code_dependencies );
-        }
-
-        // Method 3: Check plugin slug patterns (e.g., "jet-*" depends on "jet-engine")
+        // Method 2: Check plugin slug patterns (e.g., "jet-*" depends on "jet-engine")
         $pattern_dependencies = self::detect_pattern_dependencies( $plugin_path );
         if ( ! empty( $pattern_dependencies ) ) {
             $dependencies = array_merge( $dependencies, $pattern_dependencies );
@@ -541,6 +595,31 @@ class SHYPDR_Dependency_Detector {
         });
 
         return array_values( $dependencies );
+    }
+
+    /**
+     * Find the active plugins that each active plugin's main file mentions
+     *
+     * @param array $active_plugins List of active plugin paths
+     * @return array Plugin slug => mentioned slugs
+     */
+    private static function find_mentions( $active_plugins ) {
+        $active_slugs = array_map( [ __CLASS__, 'get_plugin_slug' ], $active_plugins );
+        $mentions = [];
+
+        foreach ( $active_plugins as $plugin_path ) {
+            $plugin_file = WP_PLUGIN_DIR . '/' . $plugin_path;
+            if ( ! file_exists( $plugin_file ) ) {
+                continue;
+            }
+            $slug = self::get_plugin_slug( $plugin_path );
+            $found = array_diff( array_intersect( self::with_aliases( self::analyze_code_dependencies( $plugin_file ) ), $active_slugs ), [ $slug ] );
+            if ( ! empty( $found ) ) {
+                $mentions[ $slug ] = array_values( $found );
+            }
+        }
+
+        return $mentions;
     }
 
     /**
@@ -696,6 +775,8 @@ class SHYPDR_Dependency_Detector {
             // WooCommerce ecosystem
             '/^woocommerce-(?!$)/' => 'woocommerce',
             '/^woo-/' => 'woocommerce',
+            '/^wc-/' => 'woocommerce',
+            '/^jet-woo/' => 'woocommerce',
             '/-for-woocommerce/' => 'woocommerce',
             '/-woocommerce$/' => 'woocommerce',
 
@@ -712,6 +793,7 @@ class SHYPDR_Dependency_Detector {
 
             // AffiliateWP ecosystem
             '/^affiliatewp-/' => 'affiliatewp',
+            '/^affiliate-wp-/' => 'affiliatewp',
 
             // Uncanny Automator
             '/^uncanny-automator-pro$/' => 'uncanny-automator',

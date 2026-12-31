@@ -212,6 +212,112 @@ final class LoaderFindingsTest extends LoaderTestCase {
         $this->assertRestrictableLoaded([], $this->request('/about/', $lookup));
     }
 
+    /* B-03: parents, add-ons and their order --------------------------------- */
+
+    /** A site of addon-x plugins, all restrictable, with the given "slug => depends_on" map. */
+    private function closure(array $depends_on, array $needed, array $over = [], $restrictable = null) {
+        $slugs = array_unique(array_merge(array_keys($depends_on), ...array_values($depends_on)));
+        $map = [];
+        foreach ($depends_on as $slug => $parents) {
+            $map[$slug] = ['depends_on' => $parents];
+        }
+        $r = $this->request('/landing/', $over + ['restrictable' => $restrictable ?? $slugs, 'dep_map' => $map, 'lookup' => ['landing' => $needed]], ['options' => [
+            'active_plugins' => array_merge([self::HD, 'x/x.php', 'y/y.php'], array_map(static fn($s) => "$s/$s.php", $slugs)),
+        ]]);
+        return array_values(array_diff($r['loaded'], ['samybaxy-hyperdrive', 'x', 'y']));
+    }
+
+    public function test_b03_parent_of_a_needed_addon_loads() {
+        $r = $this->request('/landing/', ['lookup' => ['landing' => ['jet-woo-builder']]]);
+        $this->assertRestrictableLoaded(self::WOO, $r);
+    }
+
+    public function test_b03_order_of_the_dependency_map_does_not_matter() {
+        $map = ['b' => ['a'], 'c' => ['b'], 'd' => ['c'], 'e' => ['d'], 'other' => []];
+        foreach ([$map, array_reverse($map, true)] as $ordered) {
+            foreach (['a', 'c', 'e'] as $needed) {
+                $this->assertEqualsCanonicalizing(['a', 'b', 'c', 'd', 'e'], $this->closure($ordered, [$needed]), "starting at $needed");
+            }
+        }
+    }
+
+    public function test_b03_cycles_end() {
+        $this->assertEqualsCanonicalizing(['a', 'b', 'c'], $this->closure(['a' => ['c'], 'b' => ['a'], 'c' => ['b', 'c'], 'other' => []], ['b']));
+    }
+
+    public function test_b03_a_parent_that_always_loads_does_not_pull_in_its_other_addons() {
+        // "base" is never restricted, so needing one of its add-ons says nothing about the others.
+        $map = ['gallery' => ['base'], 'forms' => ['base']];
+        $this->assertEqualsCanonicalizing(['base', 'gallery'], $this->closure($map, ['gallery'], [], ['gallery', 'forms']));
+        $this->assertEqualsCanonicalizing(['base', 'gallery', 'forms'], $this->closure($map, ['base'], [], ['gallery', 'forms']));
+    }
+
+    public function test_b18_a_plugin_that_only_mentions_another_loads_with_it_but_does_not_pull_it_in() {
+        $map = ['bridge' => ['depends_on' => ['lms', 'shop'], 'requires' => ['lms']]];
+        $restrictable = ['bridge', 'lms', 'shop'];
+        $this->assertEqualsCanonicalizing(['lms', 'bridge'], $this->closure(['bridge' => ['lms', 'shop']], ['lms'], ['dep_map' => $map], $restrictable));
+        $this->assertEqualsCanonicalizing(['lms', 'bridge', 'shop'], $this->closure(['bridge' => ['lms', 'shop']], ['shop'], ['dep_map' => $map], $restrictable));
+    }
+
+    public function test_b03_malformed_dependency_entries_are_ignored() {
+        $r = $this->request('/shop/', ['dep_map' => ['jet-woo-builder' => 'text', 'learnpress' => ['depends_on' => 'woocommerce'], 'seo-plugin' => ['depends_on' => [['nested'], null]], 'x' => []]]);
+        $this->assertRestrictableLoaded(self::WOO, $r);
+    }
+
+    public function test_affiliatewp_is_one_plugin_under_two_folder_names() {
+        $active = [self::HD, 'x/x.php', 'y/y.php', 'affiliate-wp/affiliate-wp.php', 'affiliatewp-extras/affiliatewp-extras.php'];
+        $payload = ['restrictable' => ['affiliate-wp', 'affiliatewp-extras'], 'lookup' => ['join' => ['affiliatewp'], 'extra' => ['affiliatewp-extras']],
+            'dep_map' => ['affiliatewp-extras' => ['depends_on' => ['affiliatewp']]]];
+        foreach (['/join/', '/extra/', '/affiliate/', '/about/?ref=3'] as $uri) {
+            $r = $this->request($uri, $payload, ['options' => ['active_plugins' => $active]]);
+            $this->assertCount(5, $r['loaded'], $uri);
+        }
+        $this->assertCount(3, $this->request('/about/', $payload, ['options' => ['active_plugins' => $active]])['loaded']);
+    }
+
+    /* B-08, B-09, referral links, posts addressed by number ------------------- */
+
+    public function test_b08_translated_keyword_matches_whatever_case_the_browser_encodes_it_in() {
+        $rules = ['woocommerce' => ['keywords' => ['shop', 'kategoriya-tovara', '%d0%bc%d0%b0%d0%b3', 'tienda/producto']]];
+        foreach (['/kategoriya-tovara/shirts/', '/%D0%BC%D0%B0%D0%B3/shirts/', '/%d0%bc%d0%b0%d0%b3/', '/tienda/producto/shirt/'] as $uri) {
+            $this->assertRestrictableLoaded(self::WOO, $this->request($uri, ['rules' => $rules]));
+        }
+        $this->assertRestrictableLoaded([], $this->request('/tienda/', ['rules' => $rules]));
+    }
+
+    public function test_b09_site_in_a_subdirectory() {
+        $payload = ['home' => 'blog', 'lookup' => ['front:' => ['woocommerce'], 'path:services/offers' => ['learnpress']]];
+        foreach (['/blog/', '/blog', '/blog/?utm_source=x', '/blog/page/2/', '/Blog/index.php'] as $uri) {
+            $this->assertRestrictableLoaded(self::WOO, $this->request($uri, $payload));
+        }
+        $this->assertRestrictableLoaded(self::LMS, $this->request('/blog/services/offers/', $payload));
+        $this->assertRestrictableLoaded([], $this->request('/blog/about/', $payload));
+        $this->assertRestrictableLoaded([], $this->request('/blogging/', $payload));
+        $deep = ['home' => 'a/b'] + $payload;
+        $this->assertRestrictableLoaded(self::WOO, $this->request('/a/b/', $deep));
+        $this->assertRestrictableLoaded([], $this->request('/a/', $deep));
+        foreach ([5, ['x'], ''] as $bad) {
+            $this->assertRestrictableLoaded([], $this->request('/about/', ['home' => $bad]));
+        }
+    }
+
+    public function test_referral_link_written_as_a_path() {
+        $lookup = ['front:' => ['learnpress'], 'offers' => ['learnpress']];
+        $this->assertRestrictableLoaded(self::AFFILIATE, $this->request('/pricing/ref/12/'));
+        $this->assertRestrictableLoaded(array_merge(self::AFFILIATE, self::LMS), $this->request('/ref/some-name/', ['lookup' => $lookup]), 'also the home page');
+        $this->assertRestrictableLoaded(array_merge(self::AFFILIATE, self::LMS), $this->request('/offers/ref/12', ['lookup' => $lookup]));
+        $this->assertRestrictableLoaded([], $this->request('/refund/', ['lookup' => $lookup]));
+        $rules = self::payload()['rules'];
+        $rules['affiliate-wp']['query_keys'] = ['partner_id'];
+        $this->assertRestrictableLoaded(self::AFFILIATE, $this->request('/pricing/partner_id/12/', ['rules' => $rules]));
+        // Only referral variables are used this way.
+        $this->assertRestrictableLoaded([], $this->request('/pricing/download_file/12/'));
+    }
+
+    public function test_post_addressed_by_its_number() {
+        $this->assertRestrictableLoaded(self::WOO, $this->request('/archives/123', ['lookup' => ['id:123' => ['woocommerce']]]));
+    }
+
     /* Old loader, new payload ------------------------------------------------ */
 
     public function test_6110_loader_reads_a_new_payload_without_errors() {
@@ -224,13 +330,14 @@ final class LoaderFindingsTest extends LoaderTestCase {
     }
 
     /**
-     * Ground rule: nothing the 6.1.10 loader loads may be restricted by the current one.
+     * Ground rule: nothing an older loader loads may be restricted by the current one with the same payload.
+     * ReleaseComparisonTest covers old and new payloads.
      */
     #[DataProvider('payloadsToCompare')]
-    public function test_nothing_loaded_by_6110_is_restricted_now($payload) {
-        $old = SHYPDR_TESTS_PLUGIN_ROOT . '/tests/fixtures/loader-6.1.10.php';
+    public function test_nothing_loaded_by_older_loaders_is_restricted_now($payload, $version) {
+        $old = SHYPDR_TESTS_PLUGIN_ROOT . "/tests/fixtures/loader-$version.php";
         $uris = ['/', '/about/', '/shop', '/Shop/', '/SHOP/', '/x/shop.html', '/productivity-tips/', '/a/cart/b/c/', '/landing/', '/Landing', '/x/landing/', '/landing.html',
-            '/services/offers/', '/services/offers', '//services//offers//', '/courses/?x=1', '/?s=a', '/search/a/', '/broken/', '/index.php', '/index.php/shop/', '/landing/2/', '/partner-x/'];
+            '/services/offers/', '/services/offers', '//services//offers//', '/courses/?x=1', '/?s=a', '/search/a/', '/broken/', '/index.php', '/index.php/shop/', '/landing/2/', '/partner-x/', '/base/', '/base/landing/', '/ref/12/', '/addon/', '/about/?ref=1', '/archives/7/'];
         $started = [];
         foreach ($uris as $uri) {
             $started[$uri] = [$this->start($uri, $payload, [], $old), $this->start($uri, $payload)];
@@ -243,12 +350,21 @@ final class LoaderFindingsTest extends LoaderTestCase {
     }
 
     public static function payloadsToCompare() {
-        return [
+        $payloads = [
+            'home folder and add-on chains' => [['home' => 'base', 'lookup' => ['front:' => ['learnpress'], 'base' => ['affiliate-wp'], 'addon' => ['jet-woo-builder'], 'id:7' => ['woocommerce'], 'path:base/landing' => ['learnpress']],
+                'dep_map' => ['learnpress' => ['depends_on' => ['jet-woo-builder']], 'jet-woo-builder' => ['depends_on' => ['woocommerce'], 'requires' => []], 'affiliate-wp' => ['depends_on' => ['learnpress']]]]],
             'content index' => [['lookup' => [
                 'landing' => ['woocommerce'], 'Landing' => ['learnpress'], 'landing.html' => ['affiliate-wp'], 'path:services/offers' => ['learnpress'],
                 'path:services//offers' => ['affiliate-wp'], 'home' => ['learnpress'], 'index.php' => ['affiliate-wp'], 'broken' => 'text',
             ]]],
             'custom keywords' => [['rules' => ['learnpress' => ['keywords' => ['Shop', 'LANDING']], 'woocommerce' => ['keywords' => ['shop']]]]],
         ];
+        $cases = [];
+        foreach ($payloads as $name => [$payload]) {
+            foreach (['6.1.10', '6.1.11'] as $version) {
+                $cases["$name, $version"] = [$payload, $version];
+            }
+        }
+        return $cases;
     }
 }

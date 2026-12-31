@@ -38,6 +38,7 @@ final class BaselineTest extends UnitTestCase {
     public function test_every_source_option_change_reaches_the_payload() {
         $this->boot();
         update_option('shypdr_enabled', 1);
+        update_option('shypdr_last_rebuild_at', time()); // without an index nothing is restrictable
         update_option('shypdr_restrictable_plugins', ['woocommerce']);
         update_option('shypdr_url_requirements', ['landing' => ['woocommerce']]);
         $payload = $GLOBALS['OPT']['shypdr_mu_payload'];

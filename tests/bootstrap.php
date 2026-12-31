@@ -10,6 +10,7 @@ error_reporting(E_ALL);
 ini_set('display_errors', 'stderr');
 
 define('ABSPATH', '/');
+define('DAY_IN_SECONDS', 86400);
 define('WEEK_IN_SECONDS', 604800);
 define('ARRAY_A', 'ARRAY_A');
 define('OBJECT', 'OBJECT');
@@ -41,6 +42,10 @@ function shypdr_tests_reset() {
     $GLOBALS['META']      = [];
     $GLOBALS['POSTS']     = [];
     $GLOBALS['POST_TYPES_PRIVATE'] = [];
+    $GLOBALS['POST_TYPE_ARGS'] = [];
+    $GLOBALS['TAXONOMIES'] = ['category' => [['post'], 'category'], 'post_tag' => [['post'], 'tag']];
+    $GLOBALS['HOME']      = 'http://example.test';
+    $GLOBALS['MULTISITE'] = false;
     $GLOBALS['N']         = []; // call counters
     $GLOBALS['IS_ADMIN']  = true;
     $GLOBALS['TRANSIENT'] = [];
@@ -195,8 +200,29 @@ function get_page_template_slug($id) {
     return $GLOBALS['META'][(int) $id]['_wp_page_template'] ?? '';
 }
 function get_post_type_object($t) {
-    return (object) ['public' => !in_array($t, $GLOBALS['POST_TYPES_PRIVATE'], true)];
+    return (object) (['public' => !in_array($t, $GLOBALS['POST_TYPES_PRIVATE'], true)] + ($GLOBALS['POST_TYPE_ARGS'][$t] ?? ['rewrite' => false, 'has_archive' => false]));
 }
+function post_type_exists($t) {
+    return in_array($t, get_post_types(), true);
+}
+/** Core's types plus every type a fixture uses. */
+function get_post_types($args = []) {
+    $types = array_merge(['post', 'page', 'attachment', 'revision', 'nav_menu_item', 'product', 'lp_course'], array_column($GLOBALS['POSTS'], 'post_type'));
+    $hidden = array_merge(['revision', 'nav_menu_item'], $GLOBALS['POST_TYPES_PRIVATE']);
+    $types = array_unique(empty($args['public']) ? $types : array_diff($types, $hidden));
+    return array_combine($types, $types);
+}
+/** Taxonomies: $GLOBALS['TAXONOMIES'][name] = [post types, rewrite slug]. */
+function taxonomy_exists($t) {
+    return isset($GLOBALS['TAXONOMIES'][$t]);
+}
+function get_object_taxonomies($type, $output = 'names') {
+    $found = array_filter($GLOBALS['TAXONOMIES'], static fn($t) => in_array($type, $t[0], true));
+    return $output === 'names' ? array_keys($found) : array_map(static fn($t) => (object) ['rewrite' => $t[1] === '' ? false : ['slug' => $t[1]]], $found);
+}
+function is_post_type_hierarchical($t) { return $t === 'page'; }
+function _prime_post_caches($ids, $terms = true, $meta = true) { n('primed'); }
+function maybe_unserialize($v) { return is_string($v) && preg_match('/^[aOs]:\d+:/', $v) ? unserialize($v) : $v; }
 function url_to_postid($u) {
     n('url_to_postid');
     return 0;
@@ -226,8 +252,11 @@ function is_wp_error($v) { return $v instanceof WP_Error; }
 function wp_json_encode($v) { return json_encode($v); }
 function current_time($t) { return $t === 'mysql' ? gmdate('Y-m-d H:i:s') : time(); }
 function is_admin() { return $GLOBALS['IS_ADMIN']; }
-function is_multisite() { return false; }
+function is_multisite() { return $GLOBALS['MULTISITE']; }
+function home_url($p = '') { return $GLOBALS['HOME'] . $p; }
+function get_stylesheet() { return 'test-theme'; }
 function wp_next_scheduled($h) { return isset($GLOBALS['CRON'][$h]) ? $GLOBALS['CRON'][$h] : false; }
+function wp_schedule_event($t, $r, $h) { $GLOBALS['CRON'][$h] = $t; return true; }
 function wp_schedule_single_event($t, $h) { $GLOBALS['CRON'][$h] = $t; return true; }
 function wp_clear_scheduled_hook($h) { unset($GLOBALS['CRON'][$h]); return 1; }
 function wp_using_ext_object_cache() { return false; }
@@ -251,10 +280,14 @@ function wp_unslash($v) { return is_array($v) ? array_map('wp_unslash', $v) : st
 function sanitize_text_field($v) { return trim(strip_tags((string) $v)); }
 function sanitize_key($v) { return is_scalar($v) ? preg_replace('/[^a-z0-9_\-]/', '', strtolower((string) $v)) : ''; }
 function absint($v) { return abs((int) $v); }
+function wp_parse_url($u, $c = -1) { return parse_url($u, $c); }
+function esc_sql($v) { return addslashes($v); }
+function wp_cache_delete($k, $g = '') { return true; }
 function esc_url_raw($v) { return $v; }
 function esc_html($v) { return htmlspecialchars((string) $v, ENT_QUOTES); }
 function esc_attr($v) { return esc_html($v); }
 function esc_url($v) { return esc_html($v); }
+function _n($one, $many, $n, $d = '') { return $n === 1 ? $one : $many; }
 function esc_js($v) { return addslashes((string) $v); }
 function __($v, $d = '') { return $v; }
 function esc_html__($v, $d = '') { return esc_html($v); }
@@ -262,6 +295,7 @@ function esc_html_e($v, $d = '') { echo esc_html($v); }
 function admin_url($p = '') { return 'http://example.test/wp-admin/' . $p; }
 function wp_nonce_url($u, $a = '') { return $u . '&_wpnonce=nonce'; }
 function wp_nonce_field($a = '', $n = '') { echo '<input type="hidden" name="' . $n . '" value="nonce">'; }
+function check_admin_referer($a = '', $n = '_wpnonce') { if (($_POST[$n] ?? '') !== 'nonce') { wp_die('expired'); } return 1; }
 function wp_verify_nonce($n, $a = '') { return $n === 'nonce'; }
 function settings_fields($g) {}
 function submit_button() { echo '<button>Save</button>'; }
@@ -302,34 +336,103 @@ class ShypdrFakeWpdb {
             return $m[0] === '%d' ? (int) $v : "'" . $v . "'";
         }, $q);
     }
-    private function published($types) {
-        return array_filter($GLOBALS['POSTS'], static fn($p) => $p->post_status === 'publish' && $p->post_name !== '' && in_array($p->post_type, $types, true));
+    /** Published posts matching the WHERE clauses the plugin uses. */
+    private function select($q) {
+        $rows = array_filter($GLOBALS['POSTS'], static fn($p) => $p->post_name !== '');
+        if (strpos($q, "post_status = 'publish'") !== false) {
+            $rows = array_filter($rows, static fn($p) => $p->post_status === 'publish');
+        }
+        if (preg_match('/post_type IN \(([^)]+)\)/', $q, $m)) {
+            $types = array_map(static fn($t) => trim($t, " '"), explode(',', $m[1]));
+            $rows = array_filter($rows, static fn($p) => in_array($p->post_type, $types, true));
+        }
+        if (preg_match("/post_type = '([^']+)'/", $q, $m)) {
+            $rows = array_filter($rows, static fn($p) => $p->post_type === $m[1]);
+        }
+        if (preg_match("/post_name = '([^']*)'/", $q, $m)) {
+            $rows = array_filter($rows, static fn($p) => $p->post_name === $m[1]);
+        }
+        if (preg_match('/ID > (\d+)/', $q, $m)) {
+            $rows = array_filter($rows, static fn($p) => $p->ID > (int) $m[1]);
+        }
+        if (preg_match('/ID != (\d+)/', $q, $m)) {
+            $rows = array_filter($rows, static fn($p) => $p->ID !== (int) $m[1]);
+        }
+        if (preg_match("/post_modified_gmt >= '([^']+)'/", $q, $m)) {
+            $rows = array_filter($rows, static fn($p) => $p->post_modified_gmt >= $m[1]);
+        }
+        usort($rows, static fn($a, $b) => $a->ID <=> $b->ID);
+        return preg_match('/LIMIT (\d+)/', $q, $m) ? array_slice($rows, 0, (int) $m[1]) : $rows;
     }
     public function get_results($q, $o = null) {
         n('db_queries');
-        if (preg_match('/post_type IN \(([^)]+)\)/', $q, $m)) {
-            $rows = array_values($this->published(array_map(static fn($t) => trim($t, " '"), explode(',', $m[1]))));
-            usort($rows, static fn($a, $b) => strcmp($b->post_modified_gmt, $a->post_modified_gmt));
-            if (preg_match('/LIMIT (\d+)/', $q, $m)) {
-                $rows = array_slice($rows, 0, (int) $m[1]);
+        if (strpos($q, 'FROM wp_postmeta') !== false) {
+            preg_match('/meta_key IN \(([^)]+)\)/', $q, $m);
+            $keys = array_map(static fn($t) => trim($t, " '"), explode(',', $m[1] ?? ''));
+            preg_match('/post_id IN \(([^)]+)\)/', $q, $m);
+            $rows = [];
+            foreach (array_map('intval', explode(',', $m[1] ?? '')) as $id) {
+                foreach ($keys as $key) {
+                    if (isset($GLOBALS['META'][$id][$key])) {
+                        $v = $GLOBALS['META'][$id][$key];
+                        $rows[] = ['post_id' => (string) $id, 'meta_key' => $key, 'meta_value' => is_array($v) ? serialize($v) : (string) $v];
+                    }
+                }
             }
-            return array_map(static fn($p) => ['ID' => $p->ID, 'post_name' => $p->post_name, 'post_type' => $p->post_type], $rows);
+            return $rows;
         }
-        if (preg_match("/post_type = '([^']+)'/", $q, $m)) {
-            return array_values(array_map(static fn($p) => ['ID' => $p->ID], $this->published([$m[1]])));
-        }
-        return [];
+        return array_map(static fn($p) => ['ID' => (string) $p->ID] + (array) $p, $this->select($q));
     }
     public function get_col($q) {
         n('db_queries');
-        return preg_match("/post_type = '([^']+)'/", $q, $m) ? array_values(array_map(static fn($p) => $p->ID, $this->published([$m[1]]))) : [];
+        if (strpos($q, 'nav_menu_item') !== false) {
+            $values = [];
+            foreach ($GLOBALS['POSTS'] as $p) {
+                if ($p->post_type === 'nav_menu_item') {
+                    foreach ($GLOBALS['META'][$p->ID] ?? [] as $k => $v) {
+                        if (strpos($k, '_menu_item_') !== 0) {
+                            $values[] = is_array($v) ? serialize($v) : (string) $v;
+                        }
+                    }
+                }
+            }
+            return $values;
+        }
+        if (strpos($q, 'SELECT post_content') !== false) {
+            return array_map(static fn($p) => $p->post_content, $this->select($q));
+        }
+        return array_map(static fn($p) => (string) $p->ID, $this->select($q));
     }
     public function get_var($q) {
         n('db_queries');
-        return 0;
+        if (preg_match("/SELECT option_value FROM wp_options WHERE option_name = '([^']+)'/", $q, $m)) {
+            return $GLOBALS['OPT'][$m[1]] ?? null;
+        }
+        return strpos($q, 'COUNT(*)') !== false ? (string) count($this->select($q)) : 0;
     }
     public function query($q) {
         n('db_queries');
+        // The rebuild lock: statements that succeed for one of several parallel requests only.
+        if (preg_match("/^\s*INSERT IGNORE INTO wp_options .*VALUES \('([^']+)', '([^']+)'/s", $q, $m)) {
+            if (isset($GLOBALS['OPT'][$m[1]])) {
+                return 0;
+            }
+            $GLOBALS['OPT'][$m[1]] = $m[2];
+            return 1;
+        }
+        if (preg_match("/^\s*UPDATE wp_options SET option_value = '([^']+)' WHERE option_name = '([^']+)' AND option_value = '([^']+)'/s", $q, $m)) {
+            if (($GLOBALS['OPT'][$m[2]] ?? null) !== $m[3]) {
+                return 0;
+            }
+            $GLOBALS['OPT'][$m[2]] = $m[1];
+            return 1;
+        }
+        if (preg_match("/^\s*DELETE FROM wp_options WHERE option_name = '([^']+)' AND option_value = '([^']+)'/s", $q, $m)) {
+            if (($GLOBALS['OPT'][$m[1]] ?? null) === $m[2]) {
+                unset($GLOBALS['OPT'][$m[1]]);
+            }
+            return 1;
+        }
         if (strpos($q, 'DELETE FROM wp_postmeta') !== false && preg_match_all("/'(_shypdr_\w+)'/", $q, $m)) {
             foreach ($m[1] as $key) {
                 delete_post_meta_by_key($key);
