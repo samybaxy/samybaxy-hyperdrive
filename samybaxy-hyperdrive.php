@@ -3,7 +3,7 @@
  * Plugin Name: Samybaxy's Hyperdrive
  * Plugin URI: https://github.com/samybaxy/samybaxy-hyperdrive
  * Description: Leaves out large plugins on the pages that do not need them. Requires its MU-loader, which it installs on activation.
- * Version: 6.1.11
+ * Version: 6.2.0
  * Author: samybaxy
  * Author URI: https://github.com/samybaxy
  * License: GPL v2 or later
@@ -21,7 +21,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Core initialization constants
-define('SHYPDR_VERSION', '6.1.11');
+define('SHYPDR_VERSION', '6.2.0');
 define('SHYPDR_PAYLOAD_VERSION', 3); // format of the MU-loader's data, see SHYPDR_Mu_Payload
 define('SHYPDR_DIR', plugin_dir_path(__FILE__));
 define('SHYPDR_URL', plugin_dir_url(__FILE__));

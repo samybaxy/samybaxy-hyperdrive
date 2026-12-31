@@ -205,6 +205,21 @@ final class JetQueriesTest extends UnitTestCase {
         $this->assertSame(['shypdr_rebuild_sitewide'], array_keys($GLOBALS['CRON']));
     }
 
+    public function test_settings_pages_say_when_never_restrict_is_needed() {
+        foreach ([[self::PLUGINS, true], [['woocommerce/woocommerce.php'], false]] as [$plugins, $expected]) {
+            foreach (['', 'scanner'] as $tab) {
+                $this->start_with([], $plugins);
+                $_GET = ['tab' => $tab];
+                ob_start();
+                (new SHYPDR_Main())->render_settings_page();
+                $page = ob_get_clean();
+                $this->assertStringContainsString('When you need &quot;Never restrict&quot;', $page, "tab '$tab'");
+                $this->assertSame($expected, strpos($page, 'Custom code changes what a JetEngine query lists.') !== false, "tab '$tab'");
+            }
+        }
+        $_GET = [];
+    }
+
     public function test_visitors_and_other_requests_queue_nothing() {
         $this->start_with([12 => ['posts', ['post_type' => ['post']]]]);
         $this->needs();

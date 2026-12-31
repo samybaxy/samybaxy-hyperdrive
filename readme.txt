@@ -4,7 +4,7 @@ Donate link: https://github.com/samybaxy/samybaxy-hyperdrive/blob/main/DONATE.md
 Tags: performance, optimization, speed, caching, conditional-loading
 Requires at least: 6.4
 Tested up to: 6.9
-Stable tag: 6.1.11
+Stable tag: 6.2.0
 Requires PHP: 8.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -13,7 +13,7 @@ Leaves out large plugins such as WooCommerce or LearnPress on the pages that do 
 
 == Description ==
 
-**Current Version:** 6.1.11
+**Current Version:** 6.2.0
 
 WordPress loads every active plugin on every page. A blog post loads the shop, the courses and the forms too, even if it shows none of them.
 
@@ -206,10 +206,21 @@ The editors of Elementor, Beaver Builder, Divi, Oxygen, Bricks, Breakdance, WPBa
 
 Yes, if it needs more memory than PHP is allowed to use. After two failed attempts the post is skipped, every plugin loads where it is shown, and the settings page lists it. It is scanned again after it is edited or after Clear Caches.
 
-= Are there things it cannot detect? =
+= When do I need "Never restrict"? =
 
-* Queries saved in JetEngine's Query Builder are read, so a listing of products loads WooCommerce. If it cannot be told what a query lists (relations, for example), every plugin loads on the pages that use it. If your own code changes what a query lists, set the plugin it needs to "Never restrict". Changes to a query take effect after a minute or two.
-* Theme files are searched for shortcodes, Elementor templates and WooCommerce carts. Output that a plugin or theme creates in another way is not found.
+Hyperdrive cannot find everything that a site shows. Set the plugin that is needed to "Never restrict" on the Essential Plugins page when:
+
+* **Custom code changes what a JetEngine query lists.** The queries saved in the Query Builder are read, but not code that changes them. Set the plugin that the listed items belong to, for example WooCommerce for products.
+* **Custom code in a theme, a plugin or a snippet shows something of another plugin.** Theme files are only searched for shortcodes, Elementor templates and WooCommerce carts.
+* **Something is missing on a page.** Switch on the debug widget and open the page: "Left out" names the plugins that were not loaded there.
+
+= How are JetEngine queries handled? =
+
+A listing that uses a saved query loads the plugins of what the query lists: WooCommerce for products, LearnPress for courses. If it cannot be told what a query lists, as with relations, every plugin loads on the pages that use it. After you edit a query, it can take a few minutes until these pages load the right plugins. "Rebuild Now" on the settings page starts this right away.
+
+= What should I check after turning filtering on, or after an update? =
+
+Look at these pages in a private browser window: the home page, a post, a page with a form, your shop, cart, checkout and account pages, and every page with a product or course listing. Clear your page cache first. Place a test order if you have a shop.
 
 == Screenshots ==
 
@@ -223,7 +234,18 @@ Yes, if it needs more memory than PHP is allowed to use. After two failed attemp
 
 == Changelog ==
 
-= 6.1.11 - December 31, 2026 =
+= 6.2.0 - December 31, 2026 =
+This release changes which plugins load on some pages. After the update Hyperdrive scans the site again by itself. Check your most important pages, and set a plugin to "Never restrict" if a page misses it.
+
+* ✨ **New: only real add-ons are left out together with a large plugin.** A plugin counts as an add-on when it says so or is known to be one. Similar names are no longer enough.
+* ✨ **New: the Essential Plugins page works as a switch.** It lists the plugins that can be left out, says why, and has "Never restrict" for each. If you ticked plugins there before, confirm your choice once.
+* ✨ **New: widgets, menus, block themes, reusable blocks and theme files are scanned.** What they use loads on every page that shows them, and the settings page says what needs each plugin.
+* ✨ **New: queries saved in JetEngine's Query Builder are read**, so that a listing of products loads WooCommerce. If custom code changes what a query lists, set the plugin it needs to "Never restrict".
+* ✨ **New: menu links to products and courses** stay in the menu without loading the plugin they belong to.
+* ✨ **New: multisite support, if you ask for it.** Add `define('SHYPDR_MULTISITE', true);` to `wp-config.php`. Without it, every plugin loads on every site of a network.
+* 🐛 **Fixed: Elementor templates counted for pages that never show them**, which kept plugins loaded for no reason.
+* 🐛 **Fixed: words in addresses are compared as a whole.** `/productivity/` is no longer taken for a product page, and your shop's own addresses are used, translated ones included.
+* 🐛 **Fixed: "page not found" errors** that could follow when WordPress stored its address rules while plugins were left out.
 * 🐛 **Fixed: restricted plugins could be deactivated for good.** If another plugin saved the active-plugins list on a page where Hyperdrive was hiding plugins, the shortened list was stored. Hidden plugins are now put back before saving.
 * 🐛 **Fixed: links that work through a query string lost their plugin.** WooCommerce download, add-to-cart, order-again and pay-for-order links, AffiliateWP `?ref=` links and LearnPress `lp-ajax` requests now load the plugin they need on any page. So do visitors with items in their cart.
 * 🐛 **Fixed: sitemaps, feeds, previews and page-builder editors** now always load every plugin.
@@ -235,7 +257,9 @@ Yes, if it needs more memory than PHP is allowed to use. After two failed attemp
 * 🔒 **Security: MU-loader installation errors** now show fixed messages only.
 * ⚡ **Faster saves and deletes.** Deleting a post no longer looks up every indexed page.
 * ➕ **Added: `define('SHYPDR_DISABLE', true);`** in `wp-config.php` turns filtering off. `SHYPDR_BYPASS_QUERY_KEYS` adds your own query keys that skip filtering.
-* ℹ️ **Multisite:** Hyperdrive no longer filters on multisite networks, where it could load the wrong plugin list.
+* ⚡ **Large sites are scanned in steps** in the background. A page that is too large for PHP's memory no longer stops the scan.
+* ⚡ **Less to load:** the data read on every request is smaller, and admin code loads in wp-admin only.
+* 🧹 **Deleting the plugin** now removes everything it stored.
 
 = 6.1.10 - December 31, 2026 =
 * 🐛 **Fixed: WooCommerce payment callbacks could be filtered.** Payment gateways that confirm payments through WooCommerce's `wc-api` endpoint (`/?wc-api=...` or `/wc-api/.../`) could reach the site while WooCommerce was restricted on that URL, so the callback was never handled and no error was shown. Both forms now bypass filtering, the same way `wc-ajax` requests already do.
@@ -473,8 +497,8 @@ On sites with 100+ active plugins, the activation handler did synchronous file I
 
 == Upgrade Notice ==
 
-= 6.1.11 =
-Fixes several cases where a needed plugin was not loaded or could be deactivated, and secures the optional runtime log. Recommended for all users.
+= 6.2.0 =
+Fixes many cases where a needed plugin was left out, protects the list of active plugins and secures the optional runtime log. Changes which plugins load on some pages: check your most important pages after updating.
 
 = 6.1.10 =
 Fixes WooCommerce payment gateway callbacks (wc-api) being missed on some sites. Recommended for all WooCommerce stores.

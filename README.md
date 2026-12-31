@@ -188,6 +188,16 @@ We load: the 120 without the large ones this page does not need
 **Form not submitting?**
 - Set the form plugin to "Never restrict" on the Essential Plugins page
 
+### When you need "Never restrict"
+
+Hyperdrive cannot find everything that a site shows. Set the plugin that is needed to "Never restrict" when:
+
+- custom code changes what a JetEngine query lists. Queries saved in the Query Builder are read, code that changes them is not
+- custom code in a theme, a plugin or a snippet shows something of another plugin. Theme files are only searched for shortcodes, Elementor templates and WooCommerce carts
+- something is missing on a page. The debug widget's "Left out" list names the plugins that were not loaded there
+
+After you edit a JetEngine query, it can take a few minutes until the pages that use it load the right plugins. "Rebuild Now" starts this right away.
+
 ## Settings and Options
 
 Stored in WordPress options:

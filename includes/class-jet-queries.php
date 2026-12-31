@@ -80,7 +80,7 @@ class SHYPDR_Jet_Queries {
     /**
      * @return bool
      */
-    private static function is_jetengine_active() {
+    public static function is_jetengine_active() {
         return in_array('jet-engine', SHYPDR_Active_Plugins::get_slugs(), true);
     }
 

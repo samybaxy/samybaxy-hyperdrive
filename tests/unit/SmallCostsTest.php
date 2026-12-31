@@ -16,7 +16,7 @@ final class SmallCostsTest extends UnitTestCase {
     #[PreserveGlobalState(false)]
     public function test_p06_front_end_request_loads_the_small_runtime_class_only() {
         define('SHYPDR_MU_LOADER_ACTIVE', true);
-        define('SHYPDR_MU_LOADER_VERSION', '6.1.11');
+        define('SHYPDR_MU_LOADER_VERSION', '6.2.0');
         $GLOBALS['OPT'] += ['shypdr_enabled' => 1, 'shypdr_debug_enabled' => 1];
         $GLOBALS['shypdr_mu_filter_data'] = ['filtered' => true, 'filtered_count' => 1, 'original_count' => 2, 'loaded_plugins' => ['a/a.php'], 'original_plugins' => ['a/a.php', 'b/b.php'], 'reduction_percent' => 50];
         $this->boot([], false);

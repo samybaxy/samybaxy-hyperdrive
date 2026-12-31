@@ -113,6 +113,7 @@ if (!defined('ABSPATH')) {
     <div class="shypdr-card is-single is-teal">
         <h2><?php esc_html_e( 'Content Detection', 'samybaxy-hyperdrive' ); ?></h2>
         <p><?php esc_html_e( 'Hyperdrive looks for shortcodes, blocks and Elementor widgets in pages, templates, widgets and menus, and keeps an index of the plugins that each page needs. Saving a page updates its entry.', 'samybaxy-hyperdrive' ); ?></p>
+        <?php require __DIR__ . '/detection-limits.php'; ?>
         <div class="shypdr-buttons">
             <form method="post">
                 <input type="hidden" name="shypdr_action" value="rebuild_all" />

@@ -24,6 +24,7 @@ if (!defined('ABSPATH')) {
     <div class="notice notice-info">
         <p><strong><?php esc_html_e( 'Which plugins can be left out?', 'samybaxy-hyperdrive' ); ?></strong></p>
         <p><?php esc_html_e( 'Only the plugins listed here. They are left out of pages that do not need them. Every other plugin loads on every page. If something is missing on a page, switch its plugin to "Never restrict": it then loads everywhere, together with the plugins it requires.', 'samybaxy-hyperdrive' ); ?></p>
+        <?php require __DIR__ . '/detection-limits.php'; ?>
     </div>
 
     <?php if ( ! empty( $unconfirmed ) ) : ?>
