@@ -80,7 +80,9 @@ abstract class LoaderTestCase extends TestCase {
             'shypdr_mu_payload'   => self::payload($payload),
         ];
         $loader = $loader ?: (getenv('SHYPDR_LOADER') ?: SHYPDR_TESTS_PLUGIN_ROOT . '/mu-loader/shypdr-mu-loader.php');
-        $cmd = [PHP_BINARY, '-n', __DIR__ . '/probe.php', $loader, json_encode($scenario)];
+        // Without php.ini, a PHP that has ctype as a separate file (Debian, Ubuntu) does not load it
+        $ctype = ini_get('extension_dir') . '/ctype.so';
+        $cmd = array_merge([PHP_BINARY, '-n'], is_file($ctype) ? ['-d', "extension=$ctype"] : [], [__DIR__ . '/probe.php', $loader, json_encode($scenario)]);
         $process = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         return [$uri, $process, $pipes];
     }
