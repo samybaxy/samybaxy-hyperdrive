@@ -315,7 +315,9 @@ final class IndexRebuildTest extends UnitTestCase {
         $this->boot();
         $this->posts(1, 5, '[products]');
         shypdr_run_full_rebuild(true);
-        $GLOBALS['POSTS'][3]->post_content = ['not a string'];
+        $GLOBALS['POSTS'][3]->post_content = new class {
+            public function __toString() { throw new Exception('unreadable'); }
+        };
         $this->nextRequest();
         shypdr_run_full_rebuild(true);
         $this->assertSame(['woocommerce'], $this->lookup()['page-3'], 'kept from the previous index');

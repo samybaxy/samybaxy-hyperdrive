@@ -46,6 +46,10 @@ function shypdr_tests_reset() {
     $GLOBALS['TAXONOMIES'] = ['category' => [['post'], 'category'], 'post_tag' => [['post'], 'tag']];
     $GLOBALS['HOME']      = 'http://example.test';
     $GLOBALS['MULTISITE'] = false;
+    $GLOBALS['BLOCK_THEME'] = false;
+    $GLOBALS['BLOCK_FILES'] = ['wp_template' => [], 'wp_template_part' => []]; // [type][slug] = content or [member => value]
+    $GLOBALS['PATTERNS']  = []; // slug => content
+    $GLOBALS['wp_registered_widgets'] = [];
     $GLOBALS['N']         = []; // call counters
     $GLOBALS['IS_ADMIN']  = true;
     $GLOBALS['TRANSIENT'] = [];
@@ -220,6 +224,9 @@ function get_object_taxonomies($type, $output = 'names') {
     $found = array_filter($GLOBALS['TAXONOMIES'], static fn($t) => in_array($type, $t[0], true));
     return $output === 'names' ? array_keys($found) : array_map(static fn($t) => (object) ['rewrite' => $t[1] === '' ? false : ['slug' => $t[1]]], $found);
 }
+function get_taxonomy($t) {
+    return isset($GLOBALS['TAXONOMIES'][$t]) ? (object) ['rewrite' => $GLOBALS['TAXONOMIES'][$t][1] === '' ? false : ['slug' => $GLOBALS['TAXONOMIES'][$t][1]]] : false;
+}
 function is_post_type_hierarchical($t) { return $t === 'page'; }
 function _prime_post_caches($ids, $terms = true, $meta = true) { n('primed'); }
 function maybe_unserialize($v) { return is_string($v) && preg_match('/^[aOs]:\d+:/', $v) ? unserialize($v) : $v; }
@@ -255,6 +262,24 @@ function is_admin() { return $GLOBALS['IS_ADMIN']; }
 function is_multisite() { return $GLOBALS['MULTISITE']; }
 function home_url($p = '') { return $GLOBALS['HOME'] . $p; }
 function get_stylesheet() { return 'test-theme'; }
+function wp_is_block_theme() { return $GLOBALS['BLOCK_THEME']; }
+function current_theme_supports($f) { return $GLOBALS['BLOCK_THEME'] && $f === 'block-templates'; }
+/** Customised templates (posts) win over the theme's and plugins' own, as in core. */
+function get_block_templates($query = [], $type = 'wp_template') {
+    n('get_block_templates');
+    $found = [];
+    foreach ($GLOBALS['POSTS'] as $p) {
+        if ($p->post_type === $type && $p->post_status === 'publish') {
+            $found[$p->post_name] = ['content' => $p->post_content, 'source' => 'custom'];
+        }
+    }
+    $found += $GLOBALS['BLOCK_FILES'][$type];
+    return array_values(array_map(static fn($t, $slug) => (object) ((is_array($t) ? $t : ['content' => $t]) + ['slug' => (string) $slug, 'title' => (string) $slug, 'source' => 'theme', 'area' => 'uncategorized', 'type' => $type]), $found, array_keys($found)));
+}
+class WP_Block_Patterns_Registry {
+    public static function get_instance() { return new self(); }
+    public function get_registered($slug) { return isset($GLOBALS['PATTERNS'][$slug]) ? ['content' => $GLOBALS['PATTERNS'][$slug]] : null; }
+}
 function wp_next_scheduled($h) { return isset($GLOBALS['CRON'][$h]) ? $GLOBALS['CRON'][$h] : false; }
 function wp_schedule_event($t, $r, $h) { $GLOBALS['CRON'][$h] = $t; return true; }
 function wp_schedule_single_event($t, $h) { $GLOBALS['CRON'][$h] = $t; return true; }
@@ -368,11 +393,11 @@ class ShypdrFakeWpdb {
         n('db_queries');
         if (strpos($q, 'FROM wp_postmeta') !== false) {
             preg_match('/meta_key IN \(([^)]+)\)/', $q, $m);
-            $keys = array_map(static fn($t) => trim($t, " '"), explode(',', $m[1] ?? ''));
+            $keys = $m ? array_map(static fn($t) => trim($t, " '"), explode(',', $m[1])) : null;
             preg_match('/post_id IN \(([^)]+)\)/', $q, $m);
             $rows = [];
             foreach (array_map('intval', explode(',', $m[1] ?? '')) as $id) {
-                foreach ($keys as $key) {
+                foreach ($keys ?? array_keys($GLOBALS['META'][$id] ?? []) as $key) {
                     if (isset($GLOBALS['META'][$id][$key])) {
                         $v = $GLOBALS['META'][$id][$key];
                         $rows[] = ['post_id' => (string) $id, 'meta_key' => $key, 'meta_value' => is_array($v) ? serialize($v) : (string) $v];
@@ -385,19 +410,6 @@ class ShypdrFakeWpdb {
     }
     public function get_col($q) {
         n('db_queries');
-        if (strpos($q, 'nav_menu_item') !== false) {
-            $values = [];
-            foreach ($GLOBALS['POSTS'] as $p) {
-                if ($p->post_type === 'nav_menu_item') {
-                    foreach ($GLOBALS['META'][$p->ID] ?? [] as $k => $v) {
-                        if (strpos($k, '_menu_item_') !== 0) {
-                            $values[] = is_array($v) ? serialize($v) : (string) $v;
-                        }
-                    }
-                }
-            }
-            return $values;
-        }
         if (strpos($q, 'SELECT post_content') !== false) {
             return array_map(static fn($p) => $p->post_content, $this->select($q));
         }
@@ -447,7 +459,7 @@ $GLOBALS['wpdb'] = new ShypdrFakeWpdb();
 
 function mkpost($id, $type, $name, $content = '', $modified = '2026-01-01 00:00:00', $parent = 0, $status = 'publish') {
     return $GLOBALS['POSTS'][$id] = (object) [
-        'ID' => $id, 'post_type' => $type, 'post_name' => $name, 'post_content' => $content, 'post_status' => $status,
+        'ID' => $id, 'post_type' => $type, 'post_name' => $name, 'post_title' => $name, 'post_content' => $content, 'post_status' => $status,
         'post_parent' => $parent, 'post_modified_gmt' => $modified, 'post_date' => $modified,
     ];
 }

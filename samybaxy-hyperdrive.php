@@ -109,6 +109,89 @@ add_action('updated_option', 'shypdr_maybe_schedule_rebuild', 10, 1);
 add_action('added_option', 'shypdr_maybe_schedule_rebuild', 10, 1);
 
 /**
+ * Queue a refresh of the site-wide list when widgets or theme settings change in a
+ * way that matters to it. Some plugins and themes write to these options all the
+ * time (counters, caches), so the old and the new value are compared first.
+ *
+ * @param string $option Option name that triggered the hook.
+ * @param mixed  $old    Old value.
+ * @param mixed  $new    New value.
+ */
+function shypdr_maybe_refresh_sitewide($option, $old, $new) {
+    $is_content = strpos($option, 'widget_') === 0 || strpos($option, 'theme_mods_') === 0;
+    if (!$is_content && $option !== 'sidebars_widgets' && $option !== 'woocommerce_coming_soon') {
+        return;
+    }
+    if (strpos($option, 'theme_mods_') === 0 && $option !== 'theme_mods_' . get_stylesheet()) {
+        return;
+    }
+    if (!get_option('shypdr_enabled', false) || wp_next_scheduled('shypdr_refresh_sitewide')) {
+        return;
+    }
+
+    if ($is_content) {
+        // Looks for shortcodes, blocks and template IDs in these two values only.
+        // Widgets one by one, and only those in a sidebar: the option holds inactive
+        // ones as well, and moving a widget changes sidebars_widgets.
+        $widget_ids = SHYPDR_Content_Analyzer::get_active_widgets(get_option('sidebars_widgets', []));
+        $id_base = strpos($option, 'widget_') === 0 ? substr($option, 7) : '';
+        $read = function ($value) use ($id_base, $widget_ids) {
+            $parts = [$value];
+            if ($id_base !== '' && !in_array($id_base, $widget_ids, true)) {
+                $parts = array_filter((array) $value, function ($number) use ($id_base, $widget_ids) {
+                    return in_array($id_base . '-' . $number, $widget_ids, true);
+                }, ARRAY_FILTER_USE_KEY);
+            }
+            return array_filter(array_map(['SHYPDR_Content_Analyzer', 'read_value'], $parts), function ($document) {
+                return $document['plugins'] || $document['references'];
+            });
+        };
+        $same = $read($old) == $read($new);
+    } elseif ($option === 'sidebars_widgets') {
+        $same = SHYPDR_Content_Analyzer::get_active_widgets($old) === SHYPDR_Content_Analyzer::get_active_widgets($new);
+    } else {
+        $same = false;
+    }
+    if (!$same) {
+        wp_schedule_single_event(time() + 10, 'shypdr_refresh_sitewide');
+    }
+}
+add_action('updated_option', 'shypdr_maybe_refresh_sitewide', 10, 3);
+
+/**
+ * The same for an option that did not exist before.
+ *
+ * @param string $option Option name that triggered the hook.
+ * @param mixed  $value  Value.
+ */
+function shypdr_maybe_refresh_sitewide_added($option, $value) {
+    shypdr_maybe_refresh_sitewide($option, [], $value);
+}
+add_action('added_option', 'shypdr_maybe_refresh_sitewide_added', 10, 2);
+
+/**
+ * Queue a rebuild when the theme is switched or updated: block templates, their
+ * parts and patterns are files of the theme.
+ */
+function shypdr_schedule_theme_rebuild() {
+    if (get_option('shypdr_enabled', false) && !wp_next_scheduled('shypdr_rebuild_sitewide')) {
+        wp_schedule_single_event(time() + 10, 'shypdr_rebuild_sitewide');
+    }
+}
+add_action('switch_theme', 'shypdr_schedule_theme_rebuild', 10, 0);
+
+/**
+ * @param object $upgrader   Unused.
+ * @param array  $hook_extra What was installed or updated.
+ */
+function shypdr_after_theme_update($upgrader, $hook_extra) {
+    if (is_array($hook_extra) && ($hook_extra['type'] ?? '') === 'theme') {
+        shypdr_schedule_theme_rebuild();
+    }
+}
+add_action('upgrader_process_complete', 'shypdr_after_theme_update', 10, 2);
+
+/**
  * Purge any active page-cache plugin when Hyperdrive's filtering CONFIG
  * changes. Without this, cached HTML built under the previous plugin set
  * keeps serving until natural expiry, hiding the effect of the change
@@ -317,7 +400,7 @@ function shypdr_is_request_filtered() {
 /**
  * Cron handler: rebuild the site-wide plugins set.
  *
- * Triggered on edits to elementor_library templates (header, footer, etc.).
+ * Triggered on edits to templates (header, footer, etc.) and reusable blocks.
  * Then rebuilds the per-page index too, because a template also counts for the
  * posts that it is displayed for and the pages that embed it.
  * Fires from a debounced wp_schedule_single_event so multiple edits within
@@ -349,6 +432,24 @@ function shypdr_run_sitewide_rebuild() {
     }
 }
 add_action('shypdr_rebuild_sitewide', 'shypdr_run_sitewide_rebuild', 10, 0);
+
+/**
+ * Cron handler: rebuild the site-wide plugins set only.
+ *
+ * Triggered by changes to widgets, menus and theme settings. These are not part of
+ * any post, so the per-page index stays as it is.
+ */
+function shypdr_run_sitewide_refresh() {
+    if (shypdr_is_request_filtered()) {
+        if (!wp_next_scheduled('shypdr_refresh_sitewide')) {
+            wp_schedule_single_event(time() + 300, 'shypdr_refresh_sitewide');
+        }
+        return;
+    }
+    SHYPDR_Content_Analyzer::flush_templates();
+    shypdr_run_light_rebuild();
+}
+add_action('shypdr_refresh_sitewide', 'shypdr_run_sitewide_refresh', 10, 0);
 
 /**
  * Rebuild of every cached data source the MU-loader needs.
@@ -813,6 +914,7 @@ function shypdr_deactivation_handler() {
     wp_clear_scheduled_hook('shypdr_deferred_initial_scan');
     wp_clear_scheduled_hook('shypdr_deferred_rebuild');
     wp_clear_scheduled_hook('shypdr_rebuild_sitewide');
+    wp_clear_scheduled_hook('shypdr_refresh_sitewide');
     wp_clear_scheduled_hook('shypdr_continue_index');
     wp_clear_scheduled_hook('shypdr_periodic_rebuild');
     delete_option('shypdr_index_build');
@@ -874,6 +976,7 @@ function shypdr_uninstall_handler() {
     delete_option('shypdr_circular_dependencies');
     delete_option('shypdr_mu_payload');
     delete_option('shypdr_sitewide_plugins');
+    delete_option('shypdr_sitewide_sources');
     delete_option('shypdr_last_rebuild_at');
     delete_option('shypdr_data_version');
     delete_option('shypdr_index_status');

@@ -741,7 +741,17 @@ class SHYPDR_Plugin_Scanner {
             $words[] = is_array($taxonomy->rewrite) ? ($taxonomy->rewrite['slug'] ?? '') : '';
         }
 
-        // The index is searched one path segment at a time
+        return self::get_last_segments($words);
+    }
+
+    /**
+     * Last path segments of slugs and permalink bases. The index is searched one
+     * segment at a time.
+     *
+     * @param array $words Slugs or bases
+     * @return array
+     */
+    public static function get_last_segments(array $words) {
         return array_values(array_unique(array_map(function ($word) {
             return (string) substr((string) strrchr('/' . $word, '/'), 1);
         }, self::to_url_words($words))));

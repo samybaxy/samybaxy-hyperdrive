@@ -12,10 +12,12 @@ require_once __DIR__ . '/../fixtures/site.php';
  */
 final class ReleaseComparisonTest extends UnitTestCase {
 
-    // Reasons. All of them are finding B-21: 6.1.11 counted a template for pages that never display it.
+    // Reasons. All but the last are finding B-21: 6.1.11 counted a template for pages that never display it.
     const SECTION = 'Template 101 is a saved section without display conditions. 6.1.11 counted it for every post, so WooCommerce was never unloaded. It is embedded in two pages only.';
     const COURSE  = 'Template 102 is displayed on single courses only (include/singular/lp_course). 6.1.11 counted every "single" template for the whole site.';
     const ARCHIVE = 'Template 103 is displayed on the shop page and product archives only (include/product_archive). 6.1.11 counted every "archive" template for the whole site.';
+
+    const JET_ONLY = 'The page holds one JetEngine listing and nothing of a shop. JetWooBuilder is an add-on of WooCommerce and of JetEngine; it no longer comes with the latter alone. WooCommerce itself was loaded because of template 101 (B-21).';
 
     const SHOP_FAMILY   = ['woocommerce' => self::SECTION, 'jet-woo-builder' => self::SECTION, 'woocommerce-gateway-stripe' => self::SECTION, 'shop-addon' => self::SECTION];
     const COURSE_FAMILY = ['learnpress' => self::COURSE, 'learnpress-woo-bridge' => self::COURSE . ' ' . self::SECTION];
@@ -40,7 +42,7 @@ final class ReleaseComparisonTest extends UnitTestCase {
         '/courses/php-basics/'   => self::SHOP_FAMILY + self::FORM,
         '/offers/'               => self::FORM, // these need WooCommerce
         '/bundle/'               => self::FORM,
-        '/listing/'              => self::FORM,
+        '/listing/'              => ['jet-woo-builder' => self::JET_ONLY] + self::NOTHING_SPECIAL,
         '/embeds-by-shortcode/'  => self::FORM,
         '/embeds-by-widget/'     => self::FORM,
         '/product/blue-shirt/'   => self::FORM,
@@ -48,13 +50,6 @@ final class ReleaseComparisonTest extends UnitTestCase {
         '/checkout/'             => self::FORM,
         '/about/?add-to-cart=5'  => self::FORM,
     ];
-
-    /**
-     * The same for older loaders that read a new payload. The listing page holds one JetEngine widget and nothing of a
-     * shop. The new loader still loads WooCommerce there, because JetWooBuilder is an add-on of both; older loaders follow
-     * that chain only partly.
-     */
-    const NEWLY_RESTRICTED_BY_OLDER_LOADERS = ['/listing/' => self::FORM + self::SHOP_FAMILY + self::COURSE_FAMILY] + self::NEWLY_RESTRICTED;
 
     /** URL => plugins missing from $new that were in $old; both are [loader file, payload]. */
     private function newlyRestricted(array $old, array $new) {
@@ -108,6 +103,19 @@ final class ReleaseComparisonTest extends UnitTestCase {
         $this->assertEquals(self::allowed(), $this->newlyRestricted([self::loader('6.1.11'), self::oldPayload()], [self::loader(''), $payload]));
     }
 
+    /**
+     * What 6.1.11 loaded by accident (B-21) stays where a widget or menu needs it (B-20). LearnPress stays as well: its
+     * WooCommerce bridge loads along with WooCommerce and requires it.
+     */
+    public function test_plugins_of_widgets_and_menus_stay_on_every_page() {
+        $this->boot();
+        shypdr_tests_fixture_site();
+        shypdr_tests_fixture_widgets_and_menu();
+        shypdr_run_full_rebuild(true);
+        $payload = $GLOBALS['OPT']['shypdr_mu_payload'];
+        $this->assertSame([], $this->newlyRestricted([self::loader('6.1.11'), self::oldPayload()], [self::loader(''), $payload]));
+    }
+
     #[DataProvider('olderLoaders')]
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]
@@ -116,7 +124,7 @@ final class ReleaseComparisonTest extends UnitTestCase {
         $payload = $this->buildSite();
         $diff = $this->newlyRestricted([self::loader($version), self::oldPayload()], [self::loader($version), $payload]);
         foreach ($diff as $uri => $plugins) {
-            $this->assertSame([], array_values(array_diff($plugins, array_keys(self::NEWLY_RESTRICTED_BY_OLDER_LOADERS[$uri] ?? []))), "$version on $uri");
+            $this->assertSame([], array_values(array_diff($plugins, array_keys(self::NEWLY_RESTRICTED[$uri] ?? []))), "$version on $uri");
         }
     }
 

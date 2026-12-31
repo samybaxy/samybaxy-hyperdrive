@@ -149,9 +149,9 @@ final class TemplateDetectionTest extends UnitTestCase {
 
     public static function siteWideReferences() {
         return [
-            'sidebar widget'      => [static function () { $GLOBALS['OPT']['widget_elementor-library'] = [2 => ['title' => '', 'template_id' => '101'], '_multiwidget' => 1]; }],
-            'text widget'         => [static function () { $GLOBALS['OPT']['widget_text'] = [2 => ['text' => '[elementor-template id="101"]']]; }],
-            'block widget'        => [static function () { $GLOBALS['OPT']['widget_block'] = [2 => ['content' => '<!-- wp:shortcode -->[elementor-template id="101"]<!-- /wp:shortcode -->']]; }],
+            'sidebar widget'      => [static function () { $GLOBALS['OPT']['sidebars_widgets'] = ['footer' => ['elementor-library-2']]; $GLOBALS['OPT']['widget_elementor-library'] = [2 => ['title' => '', 'template_id' => '101'], '_multiwidget' => 1]; }],
+            'text widget'         => [static function () { $GLOBALS['OPT']['sidebars_widgets'] = ['footer' => ['text-2']]; $GLOBALS['OPT']['widget_text'] = [2 => ['text' => '[elementor-template id="101"]']]; }],
+            'block widget'        => [static function () { $GLOBALS['OPT']['sidebars_widgets'] = ['footer' => ['block-2']]; $GLOBALS['OPT']['widget_block'] = [2 => ['content' => '<!-- wp:shortcode -->[elementor-template id="101"]<!-- /wp:shortcode -->']]; }],
             'theme setting'       => [static function () { $GLOBALS['OPT']['theme_mods_test-theme'] = ['footer_template' => '101']; }],
             'mega menu item'      => [static function () { mkpost(60, 'nav_menu_item', 'item'); $GLOBALS['META'][60] = ['_menu_item_type' => 'custom', 'mega_settings' => ['template' => '101']]; }],
             'block theme part'    => [static function () { mkpost(61, 'wp_template_part', 'footer', '[elementor-template id="101"]'); }],

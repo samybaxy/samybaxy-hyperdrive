@@ -46,6 +46,18 @@ function shypdr_tests_fixture_site() {
     $template(103, 'archive', ['woocommerce-archive-products', 'fluent-form-widget'], ['include/product_archive']);
 }
 
+/**
+ * Things on every page of that site which 6.1.11 did not look at. The plugins were loaded all the same, because of
+ * templates 101 and 103; its payload for this site is the same with and without them.
+ */
+function shypdr_tests_fixture_widgets_and_menu() {
+    $GLOBALS['OPT']['sidebars_widgets'] = ['wp_inactive_widgets' => ['text-9'], 'footer' => ['text-2', 'block-3'], 'array_version' => 3];
+    $GLOBALS['OPT']['widget_text'] = [2 => ['text' => 'Write to us: [fluentform id="1"]'], 9 => ['text' => '[learn_press_courses]'], '_multiwidget' => 1];
+    $GLOBALS['OPT']['widget_block'] = [3 => ['content' => '<!-- wp:paragraph --><p>Hello</p><!-- /wp:paragraph -->'], '_multiwidget' => 1];
+    mkpost(40, 'nav_menu_item', 'shirts');
+    $GLOBALS['META'][40] = ['_menu_item_type' => 'taxonomy', '_menu_item_object' => 'product_cat', '_menu_item_object_id' => '5'];
+}
+
 /** URLs that cover every kind of page on the fixture site. */
 const SHYPDR_FIXTURE_URLS = [
     '/', '/about/', '/offers/', '/join/', '/bundle/', '/listing/', '/embeds-by-shortcode/', '/embeds-by-widget/', '/talk-to-us/', '/news-item/',

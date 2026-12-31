@@ -361,6 +361,38 @@ class SHYPDR_Content_Analyzer {
     ];
 
     /**
+     * Taxonomy to plugin mapping
+     */
+    private static $taxonomy_map = [
+        'product_cat' => 'woocommerce',
+        'product_tag' => 'woocommerce',
+        'product_brand' => 'woocommerce',
+        'course_category' => 'learnpress',
+        'course_tag' => 'learnpress',
+        'topic-tag' => 'bbpress',
+        'tribe_events_cat' => 'the-events-calendar',
+    ];
+
+    /**
+     * Beginnings of widget names (id_base) of sidebar widgets
+     */
+    private static $sidebar_widget_prefixes = [
+        'woocommerce_' => 'woocommerce',
+        'fluentform' => 'fluentform',
+        'learnpress' => 'learnpress',
+        'lp-widget' => 'learnpress',
+        'affwp' => 'affiliatewp',
+        'tribe-' => 'the-events-calendar',
+        'bbp_' => 'bbpress',
+        'rcp_' => 'restrict-content-pro',
+    ];
+
+    /**
+     * Post types of saved templates. SHYPDR_Main has the hooks for when one changes.
+     */
+    private static $template_types = ['elementor_library', 'jet-theme-core', 'jet-engine', 'jet-popup', 'jet-menu'];
+
+    /**
      * Analyze a post and return required plugins
      *
      * @param int $post_id Post ID
@@ -383,12 +415,16 @@ class SHYPDR_Content_Analyzer {
      * @return array Required plugin slugs
      */
     public static function analyze_content($post) {
-        $document = self::get_document($post);
+        $document = self::get_document((int) $post->ID, $post);
+
+        // A block template chosen for this post
+        $references = $document['references'];
+        $references[] = 'template:' . get_page_template_slug($post->ID);
 
         $required = array_merge(
             $document['plugins'],
             self::detect_from_template($post->ID),
-            self::get_template_plugins($document['references'])
+            self::get_plugins_of($references)
         );
 
         return self::finish_list($required);
@@ -420,26 +456,36 @@ class SHYPDR_Content_Analyzer {
     }
 
     /**
-     * Published templates by ID: ['kind' => post type, 'type' => Elementor
-     * template type, 'scope' => see get_template_scope()]. Built once per request.
+     * Templates and where they are displayed: ['kind' => post type, 'type' =>
+     * Elementor template type, 'scope' => see get_template_scope()]. The key is the
+     * post ID, or 'template:<slug>' for a block template. Built once per request.
      *
      * @var array|null
      */
     private static $templates = null;
 
     /**
-     * Results of scan_document() for templates, by ID
+     * Block template parts: slug => ['content', 'own' => only shown by the plugin
+     * that provides it]. Built once per request.
+     *
+     * @var array|null
+     */
+    private static $template_parts = null;
+
+    /**
+     * What has been read of the things that content can refer to, see get_document()
      *
      * @var array
      */
-    private static $template_documents = [];
+    private static $documents = [];
 
     /**
      * Forget everything read about templates, after one of them changed.
      */
     public static function flush_templates() {
         self::$templates = null;
-        self::$template_documents = [];
+        self::$template_parts = null;
+        self::$documents = [];
     }
 
     /**
@@ -447,8 +493,7 @@ class SHYPDR_Content_Analyzer {
      * Handles JetThemeCore, Elementor Pro Theme Builder, etc.
      *
      * Templates without display conditions (saved sections, listing items) are not
-     * shown by themselves. They count for the posts that embed them, see
-     * scan_document().
+     * shown by themselves. They count for the posts that embed them.
      *
      * @param int $post_id Post ID
      * @param string $post_type Post type
@@ -461,16 +506,41 @@ class SHYPDR_Content_Analyzer {
                 $matching[] = $template_id;
             }
         }
-        return self::get_template_plugins($matching);
+        return self::get_plugins_of($matching);
     }
 
     /**
-     * Plugins of templates that can show up on any URL, or on URLs that cannot
-     * be told from the address.
+     * Everything that can be on any page and needs a plugin: templates that are
+     * displayed everywhere or at addresses that cannot be told in advance, widgets,
+     * menus and theme settings.
      *
-     * @return array Required plugins
+     * @return array Plugin slug => list of ['type' => ..., 'name' => ..., 'in' =>
+     *               the same for what embeds it, or null]. SHYPDR_Main names the types.
      */
-    public static function get_sitewide_template_plugins() {
+    public static function get_sitewide_sources() {
+        $sources = [];
+        foreach (self::get_sitewide_roots() as $root) {
+            foreach (self::follow([$root]) as $key => $plugins) {
+                $source = self::describe($key) + ['in' => $key === $root ? null : self::describe($root)];
+                foreach (self::finish_list($plugins) as $plugin) {
+                    // Named once, however many templates show the same header
+                    if (count($sources[$plugin] ?? []) < 20) {
+                        $sources[$plugin][$key] = $sources[$plugin][$key] ?? $source;
+                    }
+                }
+            }
+        }
+        return array_map('array_values', $sources);
+    }
+
+    /**
+     * Keys (see get_document()) of everything that can be on any page.
+     *
+     * @return array
+     */
+    private static function get_sitewide_roots() {
+        global $wpdb;
+
         // Single post templates are found through the post's slug. A structure like
         // /archives/123/ has none in it.
         $posts_have_slugs = strpos((string) get_option('permalink_structure', ''), '%postname%') !== false;
@@ -480,17 +550,149 @@ class SHYPDR_Content_Analyzer {
         // mu-plugins folder is read-only.
         $loader_finds_archives = !defined('SHYPDR_MU_LOADER_VERSION') || version_compare(SHYPDR_MU_LOADER_VERSION, '6.1.11', '>=');
 
-        $matching = self::get_references_outside_posts();
-        foreach (self::get_templates() as $template_id => $template) {
+        $roots = [];
+
+        // Parts come first, so that a header is named as such.
+        $templates = self::get_templates();
+        $block_templates = array_filter(array_keys($templates), 'is_string');
+        $parts = array_map(function ($slug) {
+            return 'part:' . $slug;
+        }, array_keys(array_filter(self::get_template_parts(), function ($part) {
+            return !$part['own'];
+        })));
+        // A part that no template names can be printed by the theme's PHP code
+        $roots = array_diff($parts, array_keys(self::follow($block_templates)));
+
+        foreach ($templates as $template_id => $template) {
             $scope = $template['scope'];
             if ($scope['sitewide'] ||
-                (!$loader_finds_archives && $scope['product_archive']) ||
+                (!$loader_finds_archives && ($scope['product_archive'] || $scope['slugs'])) ||
                 ($template['kind'] === 'elementor_library' && in_array($template['type'], ['header', 'footer'], true)) ||
                 (!$posts_have_slugs && ($scope['singular'] || isset($scope['types']['post']) || $scope['taxonomies'] || $scope['posts']))) {
-                $matching[] = $template_id;
+                $roots[] = $template_id;
             }
         }
-        return self::get_template_plugins($matching);
+
+        foreach (self::get_active_widgets(get_option('sidebars_widgets', [])) as $widget_id) {
+            $roots[] = 'widget:' . $widget_id;
+        }
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Rebuild only, source for the cache being built
+        $navigations = $wpdb->get_col("SELECT ID FROM {$wpdb->posts} WHERE post_type = 'wp_navigation' AND post_status = 'publish'");
+
+        return array_merge($roots, array_map('intval', $navigations), self::read_menu_items(), ['theme:', 'jet:']);
+    }
+
+    /**
+     * IDs of the widgets that are in a sidebar.
+     *
+     * @param mixed $sidebars Value of the sidebars_widgets option
+     * @return array Sorted
+     */
+    public static function get_active_widgets($sidebars) {
+        $widget_ids = [];
+        foreach (is_array($sidebars) ? $sidebars : [] as $sidebar => $widgets) {
+            // 'array_version' is a number. Core moves widgets of vanished sidebars to
+            // orphaned_widgets_1 and so on, which nothing displays.
+            if (is_array($widgets) && $sidebar !== 'wp_inactive_widgets' && strpos((string) $sidebar, 'orphaned_widgets') !== 0) {
+                $widget_ids = array_merge($widget_ids, array_filter($widgets, 'is_string'));
+            }
+        }
+        $widget_ids = array_values(array_unique($widget_ids));
+        sort($widget_ids);
+        return $widget_ids;
+    }
+
+    /**
+     * Read all menu items into self::$documents.
+     *
+     * An item needs a plugin for the shortcodes and templates in it, and also when
+     * it links to a post type or taxonomy of that plugin: core leaves out items
+     * whose type is not registered, so the link would be missing from the menu.
+     *
+     * @return array Keys of the items that need something
+     */
+    private static function read_menu_items() {
+        global $wpdb;
+
+        $keys = [];
+        $last_id = 0;
+        do {
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Rebuild only, source for the cache being built; IDs are integers
+            $items = $wpdb->get_results(
+                $wpdb->prepare(
+                    "SELECT ID, post_title, post_content FROM {$wpdb->posts}
+                     WHERE post_type = 'nav_menu_item' AND post_status = 'publish' AND ID > %d
+                     ORDER BY ID
+                     LIMIT 500",
+                    $last_id
+                ),
+                ARRAY_A
+            );
+            if (empty($items)) {
+                break;
+            }
+            $ids = array_map('intval', array_column($items, 'ID'));
+            $last_id = max($ids);
+            $rows = $wpdb->get_results(
+                "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta}
+                 WHERE post_id IN (" . implode(',', $ids) . ")",
+                ARRAY_A
+            );
+            // phpcs:enable
+
+            $meta = [];
+            foreach ($rows as $row) {
+                $meta[(int) $row['post_id']][$row['meta_key']] = $row['meta_value'];
+            }
+
+            foreach ($items as $item) {
+                $item_meta = $meta[(int) $item['ID']] ?? [];
+                $type = $item_meta['_menu_item_type'] ?? '';
+                $object = $item_meta['_menu_item_object'] ?? '';
+
+                $values = [$item['post_title'], $item['post_content']];
+                foreach ($item_meta as $name => $value) {
+                    // Core's own values are IDs of other things
+                    if (strpos($name, '_menu_item_') !== 0) {
+                        $values[$name] = maybe_unserialize($value);
+                    }
+                }
+                $document = self::read_value($values);
+                if ($type === 'post_type' || $type === 'post_type_archive') {
+                    $document['plugins'][] = self::$post_type_map[$object] ?? '';
+                } elseif ($type === 'taxonomy') {
+                    $document['plugins'][] = self::$taxonomy_map[$object] ?? '';
+                }
+                $document['plugins'] = self::finish_list($document['plugins']);
+
+                if ($document['plugins'] || $document['references']) {
+                    $key = 'menu:' . $item['ID'];
+                    self::$documents[$key] = $document + ['name' => $item['post_title'] !== '' ? $item['post_title'] : $object];
+                    $keys[] = $key;
+                }
+            }
+        } while (count($items) === 500);
+
+        return $keys;
+    }
+
+    /**
+     * Name a source for the settings page.
+     *
+     * @param int|string $key See get_document()
+     * @return array ['type' => ..., 'name' => ...]
+     */
+    private static function describe($key) {
+        if (is_int($key)) {
+            $post = get_post($key);
+            return [
+                'type' => $post ? $post->post_type : '',
+                'name' => $post && $post->post_title !== '' ? $post->post_title : '#' . $key,
+            ];
+        }
+        list($type, $name) = explode(':', $key, 2);
+        return ['type' => $type, 'name' => self::$documents[$key]['name'] ?? $name];
     }
 
     /**
@@ -506,38 +708,59 @@ class SHYPDR_Content_Analyzer {
                 $matching[] = $template_id;
             }
         }
-        return self::get_template_plugins($matching);
+        return self::get_plugins_of($matching);
     }
 
     /**
-     * Plugins needed by templates, including the templates embedded in them.
+     * Plugins of templates at addresses that are known but belong to no post, such
+     * as the archive of a post type.
      *
-     * @param array $template_ids Post IDs; those that are not templates are ignored
+     * @return array Path segment => plugins
+     */
+    public static function get_template_plugins_by_slug() {
+        $templates = [];
+        foreach (self::get_templates() as $template_id => $template) {
+            foreach (array_keys($template['scope']['slugs']) as $slug) {
+                $templates[$slug][] = $template_id;
+            }
+        }
+        return array_map([__CLASS__, 'get_plugins_of'], $templates);
+    }
+
+    /**
+     * Plugins needed by templates, reusable blocks and the like, including the ones
+     * embedded in them.
+     *
+     * @param array $keys See get_document(); what does not exist is ignored
      * @return array Required plugins
      */
-    private static function get_template_plugins(array $template_ids) {
-        if (empty($template_ids)) {
-            return [];
-        }
+    private static function get_plugins_of(array $keys) {
+        return array_values(array_unique(array_merge([], ...array_values(self::follow($keys)))));
+    }
 
-        $templates = self::get_templates();
-        $plugins = [];
+    /**
+     * Collect documents and everything they refer to, each one once.
+     *
+     * @param array $keys See get_document()
+     * @return array Key => plugins, for every document that exists
+     */
+    private static function follow(array $keys) {
+        $found = [];
         $seen = [];
-        while ($template_ids) {
-            $template_id = array_pop($template_ids);
-            if (isset($seen[$template_id]) || !isset($templates[$template_id])) {
+        while ($keys) {
+            $key = array_shift($keys);
+            if (isset($seen[$key])) {
                 continue;
             }
-            $seen[$template_id] = true;
+            $seen[$key] = true;
 
-            $post = get_post($template_id);
-            if ($post) {
-                $document = self::get_document($post);
-                $plugins = array_merge($plugins, $document['plugins']);
-                $template_ids = array_merge($template_ids, $document['references']);
+            $document = self::get_document($key);
+            if ($document) {
+                $found[$key] = $document['plugins'];
+                $keys = array_merge($keys, $document['references']);
             }
         }
-        return array_values(array_unique($plugins));
+        return $found;
     }
 
     /**
@@ -556,7 +779,7 @@ class SHYPDR_Content_Analyzer {
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Theme builder template detection, custom post types not available via WP_Query in this context
         $rows = $wpdb->get_results(
             "SELECT ID, post_type FROM {$wpdb->posts}
-             WHERE post_type IN ('elementor_library', 'jet-theme-core', 'jet-engine')
+             WHERE post_type IN ('" . implode("', '", self::$template_types) . "')
              AND post_status = 'publish'",
             ARRAY_A
         );
@@ -590,6 +813,11 @@ class SHYPDR_Content_Analyzer {
                 // here does not prove that the template is unused.
                 $scope['singular'] = true;
             }
+            if (($row['post_type'] === 'jet-popup' && (empty($conditions) || $scope['unreadable'] !== '')) || $row['post_type'] === 'jet-menu') {
+                // Popups can also be attached to a widget, and menu content is
+                // shown wherever the menu is.
+                $scope['sitewide'] = true;
+            }
             self::$templates[$template_id] = [
                 'kind'  => $row['post_type'],
                 'type'  => $meta[$template_id]['_elementor_template_type'] ?? '',
@@ -597,7 +825,160 @@ class SHYPDR_Content_Analyzer {
             ];
         }
 
+        self::$templates += self::get_block_templates();
+
         return self::$templates;
+    }
+
+    /**
+     * Block templates of the theme (and its parent), of plugins, and as customised in
+     * the site editor. A classic theme has some too, registered by plugins, but does
+     * not use them.
+     *
+     * @return array See self::$templates
+     */
+    private static function get_block_templates() {
+        if (!function_exists('get_block_templates') || !(wp_is_block_theme() || current_theme_supports('block-templates'))) {
+            return [];
+        }
+
+        $templates = [];
+        foreach (get_block_templates() as $template) {
+            $key = 'template:' . $template->slug;
+            $templates[$key] = [
+                'kind'  => 'wp_template',
+                'type'  => '',
+                'scope' => self::get_block_template_scope((string) $template->slug, $template->source === 'plugin'),
+            ];
+            self::$documents[$key] = self::read_value($template->content) + ['name' => $template->title ?: $template->slug];
+        }
+        return $templates;
+    }
+
+    /**
+     * Where a block template is displayed, from its name in the template hierarchy.
+     *
+     * Only names that stand for a place the MU-loader can find are told apart. All
+     * others count for every page: they are fallbacks for many kinds of pages.
+     *
+     * @param string $slug Template slug
+     * @param bool   $is_plugins_own Provided by a plugin and not customised
+     * @return array See get_template_scope()
+     */
+    private static function get_block_template_scope($slug, $is_plugins_own) {
+        global $wpdb;
+
+        $scope = self::get_template_scope('');
+        list($kind, $rest) = explode('-', $slug, 2) + [1 => ''];
+
+        if ($slug === 'front-page') {
+            $scope['front'] = true;
+            return $scope;
+        }
+        if ($slug === 'product-search-results') {
+            // Addresses with ?s= load every plugin that has rules
+            $scope['product_archive'] = true;
+            return $scope;
+        }
+        if ($slug === 'coming-soon') {
+            // WooCommerce shows it in place of any page, but only while this is on
+            $scope['sitewide'] = get_option('woocommerce_coming_soon') === 'yes';
+            return $scope;
+        }
+
+        // WooCommerce's pages have these templates whatever their own slug is
+        $shop_page = ['page-cart' => 'cart', 'page-checkout' => 'checkout', 'order-confirmation' => 'checkout'][$slug] ?? '';
+        if ($shop_page !== '') {
+            $scope['slugs'][$shop_page] = true;
+            $page = function_exists('wc_get_page_id') ? get_post((int) wc_get_page_id($shop_page)) : null;
+            if ($page) {
+                $scope['posts'][(int) $page->ID] = true;
+                $scope['slugs'][$page->post_name] = true;
+            }
+        }
+
+        if ($kind === 'page' && $rest !== '') {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Read once per request, when posts are analyzed
+            $page_ids = $wpdb->get_col($wpdb->prepare(
+                "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'page' AND post_name = %s AND post_status = 'publish'",
+                $rest
+            ));
+            if (ctype_digit($rest) && ($page = get_post((int) $rest)) && $page->post_type === 'page') {
+                $page_ids[] = $rest;
+            }
+            foreach ($page_ids as $page_id) {
+                $scope['posts'][(int) $page_id] = true;
+            }
+        } elseif ($kind === 'single' && $rest !== '') {
+            // single-product, single-product-blue-shirt
+            $type = self::find_leading_name($rest, 'post_type_exists');
+            if ($type !== '') {
+                $scope['types'][$type] = true;
+            }
+        } elseif ($kind === 'archive' && $rest === 'product') {
+            $scope['product_archive'] = true;
+        } elseif ($kind === 'archive' && $rest !== '' && post_type_exists($rest)) {
+            $object = get_post_type_object($rest);
+            $archive = $object->has_archive ?? false;
+            if ($archive === true) {
+                $archive = is_array($object->rewrite ?? null) ? ($object->rewrite['slug'] ?? $rest) : $rest;
+            }
+            $scope['slugs'] += array_flip(SHYPDR_Plugin_Scanner::get_last_segments([$archive]));
+        } elseif ($kind === 'taxonomy' && $rest !== '') {
+            // taxonomy-product_cat, taxonomy-product_cat-shirts
+            $taxonomy = self::find_leading_name($rest, 'taxonomy_exists');
+            if ($taxonomy !== '' && in_array($taxonomy, get_object_taxonomies('product'), true)) {
+                $scope['product_archive'] = true;
+            } elseif ($taxonomy !== '') {
+                $rewrite = get_taxonomy($taxonomy)->rewrite;
+                $scope['slugs'] += array_flip(SHYPDR_Plugin_Scanner::get_last_segments([is_array($rewrite) ? ($rewrite['slug'] ?? '') : '']));
+            }
+        }
+
+        if (!$scope['posts'] && !$scope['types'] && !$scope['slugs'] && !$scope['product_archive']) {
+            // A name of its own that a plugin gave its own template: that plugin
+            // shows it where it is needed anyway.
+            $is_core_name = in_array($kind, ['index', 'home', 'singular', 'single', 'page', 'archive', 'author', 'category', 'taxonomy', 'date', 'tag', 'attachment', 'search', 'privacy', '404'], true);
+            $scope['sitewide'] = $is_core_name || !$is_plugins_own;
+        }
+        return $scope;
+    }
+
+    /**
+     * Longest beginning of a dash-separated name that is the name of something.
+     *
+     * @param string   $name Name, such as product-blue-shirt
+     * @param callable $exists Test for a name
+     * @return string '' when there is none
+     */
+    private static function find_leading_name($name, callable $exists) {
+        while ($name !== '' && !$exists($name)) {
+            $name = (string) substr($name, 0, (int) strrpos($name, '-'));
+        }
+        return $name;
+    }
+
+    /**
+     * Block template parts. Classic themes can print them as well, with
+     * block_template_part().
+     *
+     * @return array See self::$template_parts
+     */
+    private static function get_template_parts() {
+        if (self::$template_parts === null) {
+            self::$template_parts = [];
+            foreach (function_exists('get_block_templates') ? get_block_templates([], 'wp_template_part') : [] as $part) {
+                self::$template_parts[$part->slug] = [
+                    'content' => $part->content,
+                    // WooCommerce's parts can also come from the theme or be customised;
+                    // only its own blocks and pages show them.
+                    'own'     => $part->source === 'plugin' ||
+                        in_array($part->area ?? '', ['mini-cart', 'product-filters', 'add-to-cart-with-options'], true) ||
+                        in_array($part->slug, ['mini-cart', 'checkout-header'], true),
+                ];
+            }
+        }
+        return self::$template_parts;
     }
 
     /**
@@ -619,6 +1000,7 @@ class SHYPDR_Content_Analyzer {
      *     hierarchical:    displayed on posts of hierarchical types
      *     front:           displayed on the front page
      *     product_archive: displayed on the shop page and product categories
+     *     slugs:           displayed at addresses with one of these path segments (as keys)
      *     unreadable:      conditions in an unknown format, as text
      * }
      */
@@ -632,6 +1014,7 @@ class SHYPDR_Content_Analyzer {
             'hierarchical'    => false,
             'front'           => false,
             'product_archive' => false,
+            'slugs'           => [],
             'unreadable'      => '',
         ];
 
@@ -719,103 +1102,216 @@ class SHYPDR_Content_Analyzer {
     }
 
     /**
-     * Templates embedded in something other than a post: classic and block
-     * widgets, theme settings, menu items (mega menus), block theme templates and
-     * JetThemeCore's own list of assignments. These can be on any page.
+     * Read one of the things that content can refer to, once per request.
      *
-     * @return array Template IDs
+     * Keys are:
+     * - a post ID: saved template, reusable block, navigation menu
+     * - template:<slug>, part:<slug>, pattern:<slug>: block templates and patterns
+     * - widget:<id>: a widget in a sidebar
+     * - menu:<id>: a menu item, see read_menu_items()
+     * - theme:, jet: the theme's settings, and JetThemeCore's list of assignments
+     *
+     * @param int|string   $key Key
+     * @param WP_Post|null $post Post to analyze, for any other post
+     * @return array|null ['plugins' => detected plugin slugs, 'references' => keys], or
+     *                    null when there is no such thing
      */
-    private static function get_references_outside_posts() {
-        global $wpdb;
-
-        if (empty(self::get_templates())) {
-            return [];
+    private static function get_document($key, $post = null) {
+        if (is_int($key)) {
+            $is_embedded = !$post;
+            $post = $post ?: get_post($key);
+            if (!$post) {
+                return null;
+            }
+            $can_be_embedded = isset(self::get_templates()[$key]) || in_array($post->post_type, ['wp_block', 'wp_navigation'], true);
+            if (!$can_be_embedded) {
+                return self::scan_document($post);
+            }
+            if ($is_embedded && $post->post_status !== 'publish') {
+                return null;
+            }
+        } else {
+            // Block templates are added to self::$documents along with the list
+            self::get_templates();
         }
 
-        $found = ['widgets' => [], 'texts' => [], 'numbers' => []];
-        foreach (['widget_elementor-library', 'widget_text', 'widget_custom_html', 'widget_block', 'theme_mods_' . get_stylesheet()] as $option) {
-            self::collect_values(get_option($option, []), '', $found);
+        if (!array_key_exists($key, self::$documents)) {
+            self::$documents[$key] = is_int($key) ? self::scan_document($post) : self::read_document($key);
         }
-        foreach (['jet_site_conditions', 'jet_page_template_conditions'] as $option) {
-            $assignments = get_option($option, []);
-            self::collect_values($assignments, '', $found);
-            if (is_array($assignments)) {
-                // Template IDs are the keys here, below the type of the template
-                array_walk($assignments, function ($templates, $key) use (&$found) {
-                    foreach (array_merge([$key], is_array($templates) ? array_keys($templates) : []) as $id) {
-                        $found['numbers'][(int) $id] = true;
+        return self::$documents[$key];
+    }
+
+    /**
+     * Read something that is not a post, see get_document().
+     *
+     * @param string $key Key
+     * @return array|null
+     */
+    private static function read_document($key) {
+        list($type, $name) = explode(':', $key, 2);
+        switch ($type) {
+            case 'part':
+                $part = self::get_template_parts()[$name] ?? null;
+                return $part ? self::read_value($part['content']) : null;
+
+            case 'pattern':
+                $pattern = class_exists('WP_Block_Patterns_Registry') ? WP_Block_Patterns_Registry::get_instance()->get_registered($name) : null;
+                return is_array($pattern) ? self::read_value($pattern['content'] ?? '') : null;
+
+            case 'widget':
+                return self::read_widget($name);
+
+            case 'theme':
+                return self::read_value(get_option('theme_mods_' . get_stylesheet(), []), false);
+
+            case 'jet':
+                $numbers = [];
+                foreach (['jet_site_conditions', 'jet_page_template_conditions'] as $option) {
+                    $assignments = get_option($option, []);
+                    $numbers[] = $assignments;
+                    // Template IDs are the keys here, below the type of the template
+                    foreach (is_array($assignments) ? $assignments : [] as $id => $templates) {
+                        $numbers[] = array_merge([$id], is_array($templates) ? array_keys($templates) : []);
                     }
-                });
+                }
+                return self::read_value($numbers);
+        }
+        return null;
+    }
+
+    /**
+     * Read a widget: which plugin it belongs to and what its settings hold.
+     *
+     * @param string $widget_id Widget ID, such as text-2
+     * @return array See get_document()
+     */
+    private static function read_widget($widget_id) {
+        $id_base = $widget_id;
+        $settings = get_option('widget_' . $widget_id, []);
+        if (preg_match('/^(.+)-(\d+)$/', $widget_id, $matches)) {
+            $id_base = $matches[1];
+            $instances = get_option('widget_' . $id_base, []);
+            $settings = is_array($instances) ? ($instances[(int) $matches[2]] ?? []) : [];
+        }
+
+        $document = self::read_value($settings);
+        $document['plugins'] = self::finish_list(array_merge($document['plugins'], self::detect_sidebar_widget($id_base, $widget_id)));
+        return $document;
+    }
+
+    /**
+     * Find the plugin that provides a sidebar widget.
+     *
+     * @param string $id_base Widget type, such as woocommerce_widget_cart
+     * @param string $widget_id Widget ID, or '' for a widget that is in a block
+     * @return array Required plugins
+     */
+    private static function detect_sidebar_widget($id_base, $widget_id = '') {
+        global $wp_registered_widgets;
+
+        $plugins = [self::discover_plugin_from_widget($id_base)];
+        foreach (self::$sidebar_widget_prefixes as $prefix => $plugin) {
+            if (stripos($id_base, $prefix) === 0) {
+                $plugins[] = $plugin;
             }
         }
 
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Rebuild only, source for the cache being built
-        $menu_settings = $wpdb->get_col(
-            "SELECT pm.meta_value FROM {$wpdb->postmeta} pm
-             INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id
-             WHERE p.post_type = 'nav_menu_item' AND pm.meta_key NOT LIKE '\\_menu\\_item\\_%'
-             LIMIT 5000"
-        );
-        $block_templates = $wpdb->get_col(
-            "SELECT post_content FROM {$wpdb->posts}
-             WHERE post_type IN ('wp_template', 'wp_template_part', 'wp_block', 'wp_navigation')
-             AND post_status = 'publish'
-             LIMIT 500"
-        );
-        // phpcs:enable
-        foreach ($menu_settings as $value) {
-            self::collect_values(maybe_unserialize($value), '', $found);
+        // The name need not say it, but the file the widget's code is in does.
+        $callback = $wp_registered_widgets[$widget_id]['callback'] ?? null;
+        try {
+            if (is_array($callback)) {
+                $file = (new ReflectionClass($callback[0]))->getFileName();
+            } else {
+                $file = $callback instanceof Closure || (is_string($callback) && function_exists($callback)) ? (new ReflectionFunction($callback))->getFileName() : '';
+            }
+        } catch (ReflectionException $e) {
+            $file = '';
         }
-        foreach ($block_templates as $content) {
-            self::collect_values($content, '', $found);
+        if ($file) {
+            $folder = explode('/', plugin_basename($file))[0];
+            foreach (self::get_active_plugin_paths() as $plugin_path) {
+                if (strpos($plugin_path, $folder . '/') === 0) {
+                    $plugins[] = $folder;
+                }
+            }
         }
 
-        return self::get_references($found);
+        return $plugins;
     }
 
     /**
-     * scan_document(), remembering the result for templates: they are asked for
-     * again with every post that shows them.
+     * Read everything a post consists of.
      *
      * @param WP_Post $post Post object
-     * @return array See scan_document()
-     */
-    private static function get_document($post) {
-        $post_id = (int) $post->ID;
-        if (!isset(self::get_templates()[$post_id])) {
-            return self::scan_document($post);
-        }
-        if (!isset(self::$template_documents[$post_id])) {
-            self::$template_documents[$post_id] = self::scan_document($post);
-        }
-        return self::$template_documents[$post_id];
-    }
-
-    /**
-     * Read everything a post or template consists of.
-     *
-     * @param WP_Post $post Post object
-     * @return array ['plugins' => detected plugin slugs, 'references' => IDs of embedded templates]
+     * @return array See get_document()
      */
     private static function scan_document($post) {
         $found = self::read_elementor_data($post->ID);
-        $plugins = array_merge(
-            self::detect_shortcodes($post->post_content),
-            self::detect_gutenberg_blocks($post->post_content),
-            self::map_widgets_to_plugins(array_keys($found['widgets']))
-        );
+        self::collect_values((string) $post->post_content, '', $found);
 
-        // Shortcodes typed into a widget. '[elementor-tag' is Elementor's own
-        // notation for dynamic values.
-        foreach ($found['texts'] as $text) {
-            $plugins = array_merge($plugins, self::detect_shortcodes(str_replace('[elementor-tag', '', $text)));
+        if (isset(self::get_templates()[(int) $post->ID])) {
+            // What a listing item lists. JetEngine cannot do that without the plugin
+            // that registers the post type.
+            foreach (['_listing_data', '_elementor_page_settings'] as $name) {
+                self::collect_values(get_post_meta($post->ID, $name, true), $name, $found);
+            }
         }
 
-        self::collect_values($post->post_content, '', $found);
+        $document = self::to_document($found);
+        $document['references'] = array_diff($document['references'], [(int) $post->ID]);
+        return $document;
+    }
+
+    /**
+     * Read a text or settings of any shape.
+     *
+     * @param mixed $value Text, or settings
+     * @param bool  $with_types Whether naming a post type means showing its posts
+     * @return array See get_document()
+     */
+    public static function read_value($value, $with_types = true) {
+        $found = self::NOTHING_FOUND;
+        self::collect_values($value, '', $found);
+        if (!$with_types) {
+            $found['types'] = [];
+        }
+        return self::to_document($found);
+    }
+
+    /**
+     * What collect_values() and collect_elements() collect:
+     * - widgets: Elementor widget types, as keys
+     * - texts: texts with a '[' in them
+     * - markup: texts with blocks in them
+     * - numbers: possible template IDs, as keys
+     * - references: keys for get_document(), as keys
+     * - types: plugins of post types and taxonomies named in settings
+     * - sidebar_widgets: types of sidebar widgets placed in blocks
+     */
+    const NOTHING_FOUND = ['widgets' => [], 'texts' => [], 'markup' => [], 'numbers' => [], 'references' => [], 'types' => [], 'sidebar_widgets' => []];
+
+    /**
+     * Turn collected values into plugins and references.
+     *
+     * @param array $found See NOTHING_FOUND
+     * @return array See get_document()
+     */
+    private static function to_document(array $found) {
+        $plugins = array_merge(self::map_widgets_to_plugins(array_keys($found['widgets'])), $found['types']);
+        foreach ($found['texts'] as $text) {
+            // '[elementor-tag' is Elementor's own notation for dynamic values
+            $plugins = array_merge($plugins, self::detect_shortcodes(str_replace('[elementor-tag', '', $text)));
+        }
+        foreach ($found['markup'] as $markup) {
+            $plugins = array_merge($plugins, self::detect_gutenberg_blocks($markup));
+        }
+        foreach ($found['sidebar_widgets'] as $id_base) {
+            $plugins = array_merge($plugins, self::detect_sidebar_widget($id_base));
+        }
 
         return [
             'plugins'    => self::finish_list($plugins),
-            'references' => array_diff(self::get_references($found), [(int) $post->ID]),
+            'references' => array_values(array_unique(array_merge(array_keys($found['references']), self::get_references($found)))),
         ];
     }
 
@@ -835,7 +1331,7 @@ class SHYPDR_Content_Analyzer {
      *
      * @param mixed $value Value
      * @param string $name Setting name
-     * @param array &$found Collected 'texts' and 'numbers' (as keys)
+     * @param array &$found See NOTHING_FOUND
      */
     private static function collect_values($value, $name, array &$found) {
         if (is_array($value)) {
@@ -850,19 +1346,74 @@ class SHYPDR_Content_Analyzer {
             if (strpos($value, '[') !== false) {
                 $found['texts'][] = $value;
             }
-            // Attributes of blocks: <!-- wp:jet-engine/listing-grid {"lisitng_id":"55"} -->
-            if (strpos($value, '<!-- wp:') !== false && preg_match_all('/<!-- wp:[a-zA-Z0-9_\/-]+ (\{.*?\}) \/?-->/s', $value, $matches)) {
-                foreach ($matches[1] as $attributes) {
-                    self::collect_values(json_decode($attributes, true), '', $found);
-                }
+            // A post type or taxonomy to list, wherever a widget keeps it: posts_post_type,
+            // postType, listing_tax
+            $plugin = self::$post_type_map[$value] ?? self::$taxonomy_map[$value] ?? '';
+            if ($plugin !== '' && preg_match('/post_?type|tax/i', $name) && self::is_plugin_active($plugin)) {
+                $found['types'][] = $plugin;
             }
+            if (strpos($value, '<!-- wp:') !== false) {
+                $found['markup'][] = $value;
+                self::collect_blocks($value, $found);
+            }
+        }
+    }
+
+    /**
+     * Collect the attributes of blocks, and what they refer to:
+     * <!-- wp:jet-engine/listing-grid {"lisitng_id":"55"} /-->
+     *
+     * @param string $markup Text with blocks in it
+     * @param array  &$found See NOTHING_FOUND
+     */
+    private static function collect_blocks($markup, array &$found) {
+        if (strpos($markup, '<!-- wp:woocommerce/mini-cart') !== false) {
+            $found['references']['part:mini-cart'] = true;
+        }
+
+        preg_match_all('/<!-- wp:([a-zA-Z0-9_\/-]+) (\{.*?\}) \/?-->/s', $markup, $matches, PREG_SET_ORDER);
+        foreach ($matches as $match) {
+            $attributes = json_decode($match[2], true);
+            if (!is_array($attributes)) {
+                continue;
+            }
+
+            $ref = is_numeric($attributes['ref'] ?? null) ? (int) $attributes['ref'] : 0;
+            $slug = is_string($attributes['slug'] ?? null) ? $attributes['slug'] : '';
+            switch ($match[1]) {
+                case 'block':
+                case 'navigation':
+                    if ($ref > 0) {
+                        $found['references'][$ref] = true;
+                    }
+                    break;
+                case 'pattern':
+                    $found['references']['pattern:' . $slug] = true;
+                    break;
+                case 'template-part':
+                    $found['references']['part:' . $slug] = true;
+                    break;
+                case 'legacy-widget':
+                    if (is_string($attributes['id'] ?? null)) {
+                        $found['references']['widget:' . $attributes['id']] = true;
+                    }
+                    if (is_string($attributes['idBase'] ?? null)) {
+                        $found['sidebar_widgets'][] = $attributes['idBase'];
+                    }
+                    // Serialized settings. Shortcodes and blocks are found in them as they are.
+                    $encoded = $attributes['instance']['encoded'] ?? '';
+                    self::collect_values(is_string($encoded) ? (string) base64_decode($encoded) : '', '', $found);
+                    break;
+            }
+
+            self::collect_values($attributes, '', $found);
         }
     }
 
     /**
      * Pick the template IDs out of collected values.
      *
-     * @param array $found Result of collect_values()
+     * @param array $found See NOTHING_FOUND
      * @return array Template IDs
      */
     private static function get_references(array $found) {
@@ -947,10 +1498,10 @@ class SHYPDR_Content_Analyzer {
      * Read widget types and setting values from a post's Elementor data
      *
      * @param int $post_id Post ID
-     * @return array ['widgets' => widget types as keys, 'texts' => [], 'numbers' => [] as keys]
+     * @return array See NOTHING_FOUND
      */
     private static function read_elementor_data($post_id) {
-        $found = ['widgets' => [], 'texts' => [], 'numbers' => []];
+        $found = self::NOTHING_FOUND;
 
         $elementor_data = get_post_meta($post_id, '_elementor_data', true);
 
@@ -970,7 +1521,7 @@ class SHYPDR_Content_Analyzer {
      * Recursively collect widget types and settings from Elementor data
      *
      * @param array $elements Elementor elements array
-     * @param array &$found See read_elementor_data()
+     * @param array &$found See NOTHING_FOUND
      */
     private static function collect_elements(array $elements, array &$found) {
         foreach ($elements as $element) {
@@ -1047,6 +1598,17 @@ class SHYPDR_Content_Analyzer {
         $active = (array) get_option('active_plugins', []);
         $original = $GLOBALS['shypdr_mu_filter_data']['original_plugins'] ?? [];
         return array_values(array_unique(array_merge($active, (array) $original)));
+    }
+
+    /**
+     * @param string $slug Plugin slug
+     * @return bool Whether the plugin is active, under any of its folder names
+     */
+    private static function is_plugin_active($slug) {
+        $active = array_map(function ($path) {
+            return explode('/', $path)[0];
+        }, self::get_active_plugin_paths());
+        return (bool) array_intersect(SHYPDR_Dependency_Detector::with_aliases([$slug]), $active);
     }
 
     /**

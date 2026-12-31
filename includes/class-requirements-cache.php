@@ -65,7 +65,7 @@ class SHYPDR_Requirements_Cache {
      * Format of the stored data. Raise it when a release needs every site to
      * rebuild: data stored under another version counts as missing.
      */
-    const DATA_VERSION = '2';
+    const DATA_VERSION = '3';
     const DATA_VERSION_OPTION = 'shypdr_data_version';
 
     /**
@@ -78,6 +78,11 @@ class SHYPDR_Requirements_Cache {
      * Work in progress of an index build, never read by the MU-loader.
      */
     const INDEX_BUILD_OPTION = 'shypdr_index_build';
+
+    /**
+     * Why each plugin is in the site-wide set, for the settings page only.
+     */
+    const SITEWIDE_SOURCES_OPTION = 'shypdr_sitewide_sources';
 
     /**
      * Lock that keeps rebuilds from running side by side. It is taken over once
@@ -281,8 +286,8 @@ class SHYPDR_Requirements_Cache {
 
     /**
      * Entries that do not come from a post's content: the WooCommerce pages, and
-     * the shop and product category addresses when a theme-builder template for
-     * product archives needs a plugin there.
+     * the shop, product category and other archive addresses when a template needs
+     * a plugin there.
      *
      * @return array Slug => plugins
      */
@@ -294,10 +299,10 @@ class SHYPDR_Requirements_Cache {
             ['woocommerce', 'woocommerce-stripe-gateway']
         );
 
-        $archive_plugins = SHYPDR_Content_Analyzer::get_template_plugins_for('product_archive');
-        if (!empty($archive_plugins)) {
-            foreach (SHYPDR_Plugin_Scanner::get_product_archive_slugs() as $slug) {
-                $entries[$slug] = array_values(array_unique(array_merge($entries[$slug] ?? [], $archive_plugins)));
+        $archives = array_fill_keys(SHYPDR_Plugin_Scanner::get_product_archive_slugs(), SHYPDR_Content_Analyzer::get_template_plugins_for('product_archive'));
+        foreach ([$archives, SHYPDR_Content_Analyzer::get_template_plugins_by_slug()] as $additions) {
+            foreach (array_filter($additions) as $slug => $plugins) {
+                $entries[$slug] = array_values(array_unique(array_merge($entries[$slug] ?? [], $plugins)));
             }
         }
 
@@ -927,9 +932,11 @@ class SHYPDR_Requirements_Cache {
             // Folder WordPress is in (/blog/). The option rather than home_url(): that
             // one is filtered, by translation plugins for example.
             'home'         => trim((string) wp_parse_url((string) get_option('home', ''), PHP_URL_PATH), '/'),
-            'dep_map'      => self::get_payload_dependency_map(),
+            'dep_map'      => [],
             'sitewide'     => get_option(self::SITEWIDE_PLUGINS_OPTION, []),
         ];
+
+        $payload['dep_map'] = self::get_payload_dependency_map($payload['restrictable']);
 
         // Sanity coercion — every key must be the expected type so the
         // MU-loader can trust the payload without re-validating.
@@ -1019,9 +1026,10 @@ class SHYPDR_Requirements_Cache {
      * only 'depends_on' and use it to find what loads along with a needed plugin,
      * so mentions are merged into it; 'requires' holds the real dependencies.
      *
+     * @param array $restrictable Restrictable plugins in the payload
      * @return array
      */
-    private static function get_payload_dependency_map() {
+    private static function get_payload_dependency_map(array $restrictable) {
         $map = get_option('shypdr_dependency_map', false);
         if (!is_array($map)) {
             return [];
@@ -1044,10 +1052,24 @@ class SHYPDR_Requirements_Cache {
             unset($map[$slug]['mentions']);
         }
 
+        // An add-on of several plugins comes along with the ones that make it
+        // restrictable. JetWooBuilder is an add-on of WooCommerce and of JetEngine,
+        // which always loads: a page with a JetEngine widget has no use for it, and it
+        // would bring WooCommerce along. An add-on without a restrictable parent
+        // still comes with any of its parents.
+        $restrictable = array_flip($restrictable);
+        foreach (array_intersect_key($map, $restrictable) as $slug => $data) {
+            $loads_with = array_filter((array) ($data['depends_on'] ?? []), 'is_string');
+            $requires = array_filter((array) ($data['requires'] ?? $loads_with), 'is_string');
+            if (array_intersect_key(array_flip($requires), $restrictable)) {
+                $map[$slug]['requires'] = array_values($requires);
+                $map[$slug]['depends_on'] = array_keys(array_intersect_key(array_flip($loads_with), $restrictable));
+            }
+        }
+
         // Loaders up to 6.1.11 do not load what an add-on requires. Where a needed
         // plugin brings an add-on along, list what else that add-on requires as if
         // it were an add-on too. For newer loaders this changes nothing.
-        $restrictable = array_flip((array) get_option(self::RESTRICTABLE_OPTION, []));
         $merged = $map;
         foreach (array_intersect_key($map, $restrictable) as $slug => $data) {
             $loads_with = (array) ($data['depends_on'] ?? []);
@@ -1071,8 +1093,8 @@ class SHYPDR_Requirements_Cache {
      *
      * Plugins needed by templates that can be on any page: headers, footers,
      * templates for "the entire site", templates for archives and other URLs that
-     * the MU-loader cannot tell from the address, and templates placed in widgets,
-     * menus or theme settings. Without this, a header containing a WooCommerce
+     * the MU-loader cannot tell from the address; and by widgets, menus and theme
+     * settings. Without this, a header containing a WooCommerce
      * menu cart widget renders empty on any page that the URL/lookup rules don't
      * already mark as needing WooCommerce.
      *
@@ -1090,10 +1112,11 @@ class SHYPDR_Requirements_Cache {
             update_option('shypdr_uncovered_plugins', $uncovered, false);
         }
 
-        $sitewide = SHYPDR_Content_Analyzer::finish_list(array_merge(
-            SHYPDR_Content_Analyzer::get_sitewide_template_plugins(),
-            $uncovered
-        ));
+        $sources = SHYPDR_Content_Analyzer::get_sitewide_sources();
+        foreach ($uncovered as $slug) {
+            $sources[$slug][] = ['type' => 'uncovered', 'name' => '', 'in' => null];
+        }
+        $sitewide = array_map('strval', array_keys($sources));
 
         // Hard cap to keep the payload bounded. 200 unique plugin slugs is
         // far beyond any real site; the limit exists as a sanity backstop.
@@ -1104,8 +1127,25 @@ class SHYPDR_Requirements_Cache {
         $sitewide = apply_filters('shypdr_sitewide_plugins', $sitewide);
 
         update_option(self::SITEWIDE_PLUGINS_OPTION, $sitewide, false);
+        update_option(self::SITEWIDE_SOURCES_OPTION, $sources, false);
 
         return count($sitewide);
+    }
+
+    /**
+     * Why plugins are in the site-wide set.
+     *
+     * @return array Restrictable plugins only, the others load everywhere anyway:
+     *               slug => sources, see SHYPDR_Content_Analyzer::get_sitewide_sources().
+     *               No sources: added by the shypdr_sitewide_plugins filter.
+     */
+    public static function get_sitewide_sources() {
+        $sources = (array) get_option(self::SITEWIDE_SOURCES_OPTION, []);
+        $result = [];
+        foreach (array_intersect(self::get_sitewide_plugins(), (array) self::get_restrictable_plugins()) as $slug) {
+            $result[$slug] = (array) ($sources[$slug] ?? []);
+        }
+        return $result;
     }
 
     /**

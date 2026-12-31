@@ -17,6 +17,18 @@ class SHYPDR_Main {
     private static $essential_plugins_cache = null;
 
     /**
+     * Post types whose content can be part of other posts and of any page. The list
+     * is here because these hooks are added on every request, and the content
+     * analyzer is not loaded then.
+     */
+    const TEMPLATE_TYPES = ['elementor_library', 'jet-theme-core', 'jet-engine', 'jet-popup', 'wp_block', 'wp_template', 'wp_template_part'];
+
+    /**
+     * Post types that menus consist of. They have no effect on the per-page index.
+     */
+    const MENU_TYPES = ['nav_menu_item', 'wp_navigation', 'jet-menu'];
+
+    /**
      * Initialize the plugin
      */
     public static function init() {
@@ -62,14 +74,17 @@ class SHYPDR_Main {
         add_action('wp_after_insert_post', [$this, 'analyze_post_requirements'], 20, 2);
         add_action('delete_post', [$this, 'remove_post_requirements'], 10, 1);
 
-        // Site-wide template change → schedule sitewide-plugins rebuild.
+        // Template or reusable block change → schedule sitewide-plugins rebuild.
         // Elementor saves header/footer/general templates as 'elementor_library'
         // posts whose widget set determines which plugins must load on every
         // page. Without this hook a freshly-added WooCommerce menu cart in
         // the header wouldn't propagate to the MU-loader payload.
         // A changed template also has to reach the pages it is displayed on.
-        foreach (['elementor_library', 'jet-theme-core', 'jet-engine'] as $template_type) {
+        foreach (self::TEMPLATE_TYPES as $template_type) {
             add_action('save_post_' . $template_type, [$this, 'schedule_sitewide_rebuild'], 20, 1);
+        }
+        foreach (self::MENU_TYPES as $menu_type) {
+            add_action('save_post_' . $menu_type, [$this, 'schedule_sitewide_refresh'], 20, 1);
         }
         add_action('delete_post', [$this, 'maybe_schedule_sitewide_rebuild_on_delete'], 20, 1);
 
@@ -459,7 +474,7 @@ class SHYPDR_Main {
 
         // Theme-builder templates feed into the analysis of every other post, so
         // a changed template invalidates the "nothing changed" markers below.
-        if (in_array($post->post_type, ['elementor_library', 'jet-theme-core', 'jet-engine'], true)) {
+        if (in_array($post->post_type, self::TEMPLATE_TYPES, true)) {
             SHYPDR_Content_Analyzer::flush_templates();
             delete_post_meta_by_key('_shypdr_analyzed_hash');
         }
@@ -526,9 +541,9 @@ class SHYPDR_Main {
     }
 
     /**
-     * Schedule a debounced site-wide plugins rebuild. Fired whenever an
-     * Elementor theme-builder template is saved, since its widget set
-     * affects what must always load on every page.
+     * Schedule a debounced site-wide plugins rebuild. Fired whenever a
+     * template or reusable block is saved, since its widget set affects what
+     * must always load on every page.
      *
      * Scheduling rather than running inline keeps the editor save fast
      * (the rebuild scans all elementor_library posts), and natural
@@ -550,19 +565,117 @@ class SHYPDR_Main {
     }
 
     /**
+     * The same for a menu item or navigation: only the site-wide list is rebuilt.
+     *
+     * @param int $post_id Post ID being saved
+     */
+    public function schedule_sitewide_refresh($post_id) {
+        if (!wp_is_post_revision($post_id) && !wp_is_post_autosave($post_id) && !wp_next_scheduled('shypdr_refresh_sitewide')) {
+            wp_schedule_single_event(time() + 10, 'shypdr_refresh_sitewide');
+        }
+    }
+
+    /**
      * Same as schedule_sitewide_rebuild but for delete_post. Only fires
-     * when the deleted post is an elementor_library template — avoids
-     * unnecessary rebuilds on every post deletion.
+     * when the deleted post is a template, reusable block or menu item —
+     * avoids unnecessary rebuilds on every post deletion.
      *
      * @since 6.1.7
      * @param int $post_id Post ID being deleted
      */
     public function maybe_schedule_sitewide_rebuild_on_delete($post_id) {
         $post = get_post($post_id);
-        if (!$post || !in_array($post->post_type, ['elementor_library', 'jet-theme-core', 'jet-engine'], true)) {
+        if ($post && in_array($post->post_type, self::TEMPLATE_TYPES, true)) {
+            $this->schedule_sitewide_rebuild($post_id);
+        } elseif ($post && in_array($post->post_type, self::MENU_TYPES, true)) {
+            $this->schedule_sitewide_refresh($post_id);
+        }
+    }
+
+    /**
+     * List the restrictable plugins that load on every page, and why.
+     */
+    private function render_sitewide_plugins() {
+        ?>
+        <h3><?php esc_html_e( 'Loaded on every page', 'samybaxy-hyperdrive' ); ?></h3>
+        <?php
+        $sitewide = SHYPDR_Requirements_Cache::get_sitewide_sources();
+        if ( empty( $sitewide ) ) {
+            echo '<p>' . esc_html__( 'No plugin has to load on every page because of a header, footer, widget or menu.', 'samybaxy-hyperdrive' ) . '</p>';
             return;
         }
-        $this->schedule_sitewide_rebuild($post_id);
+        ?>
+        <p><?php esc_html_e( 'These plugins could be unloaded from pages that do not need them, but something that can appear on any page uses them:', 'samybaxy-hyperdrive' ); ?></p>
+        <table class="widefat striped shypdr-sitewide">
+            <thead>
+                <tr>
+                    <th><?php esc_html_e( 'Plugin', 'samybaxy-hyperdrive' ); ?></th>
+                    <th><?php esc_html_e( 'Used by', 'samybaxy-hyperdrive' ); ?></th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ( $sitewide as $slug => $sources ) : ?>
+                    <tr>
+                        <td><code><?php echo esc_html( $slug ); ?></code></td>
+                        <td>
+                            <?php
+                            if ( empty( $sources ) ) {
+                                esc_html_e( 'Added by code (shypdr_sitewide_plugins filter)', 'samybaxy-hyperdrive' );
+                            }
+                            foreach ( $sources as $source ) {
+                                $text = $this->describe_sitewide_source( $source );
+                                if ( ! empty( $source['in'] ) ) {
+                                    /* translators: 1: where a plugin is used, for example "Reusable block: Promo", 2: what contains it, for example "Widget: block-2" */
+                                    $text = sprintf( __( '%1$s (in %2$s)', 'samybaxy-hyperdrive' ), $text, $this->describe_sitewide_source( $source['in'] ) );
+                                }
+                                echo '<div>' . esc_html( $text ) . '</div>';
+                            }
+                            ?>
+                        </td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+        <?php
+    }
+
+    /**
+     * Describe an entry of SHYPDR_Content_Analyzer::get_sitewide_sources()
+     *
+     * @param array $source ['type' => ..., 'name' => ...]
+     * @return string Not escaped
+     */
+    private function describe_sitewide_source( $source ) {
+        $name = $source['name'] ?? '';
+        switch ( $source['type'] ?? '' ) {
+            case 'theme':
+                return __( 'Theme settings', 'samybaxy-hyperdrive' );
+            case 'jet':
+                return __( 'JetThemeCore template assignments', 'samybaxy-hyperdrive' );
+            case 'uncovered':
+                return __( 'Templates of posts that did not fit in the index', 'samybaxy-hyperdrive' );
+            case 'widget':
+                /* translators: %s: widget ID */
+                return sprintf( __( 'Widget: %s', 'samybaxy-hyperdrive' ), $name );
+            case 'menu':
+                /* translators: %s: menu item title */
+                return sprintf( __( 'Menu item: %s', 'samybaxy-hyperdrive' ), $name );
+            case 'part':
+                /* translators: %s: template part name */
+                return sprintf( __( 'Template part: %s', 'samybaxy-hyperdrive' ), $name );
+            case 'pattern':
+                /* translators: %s: block pattern name */
+                return sprintf( __( 'Block pattern: %s', 'samybaxy-hyperdrive' ), $name );
+            case 'wp_block':
+                /* translators: %s: reusable block title */
+                return sprintf( __( 'Reusable block: %s', 'samybaxy-hyperdrive' ), $name );
+            case 'wp_navigation':
+                /* translators: %s: navigation menu title */
+                return sprintf( __( 'Navigation: %s', 'samybaxy-hyperdrive' ), $name );
+            default:
+                /* translators: %s: template title */
+                return sprintf( __( 'Template: %s', 'samybaxy-hyperdrive' ), $name );
+        }
     }
 
     /**
@@ -643,6 +756,7 @@ class SHYPDR_Main {
         $cleared = [
             'shypdr_url_requirements',
             'shypdr_sitewide_plugins',
+            'shypdr_sitewide_sources',
             'shypdr_dependency_map',
             'shypdr_circular_dependencies',
             'shypdr_restrictable_plugins',
@@ -969,6 +1083,7 @@ class SHYPDR_Main {
                         ?>
                     </span>
                 </div>
+                <?php $this->render_sitewide_plugins(); ?>
                 <?php $index_status = SHYPDR_Requirements_Cache::get_index_status(); ?>
                 <?php if ( ! empty( $index_status['truncated'] ) ) : ?>
                     <p style="color: #d63638;">
