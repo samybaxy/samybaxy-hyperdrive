@@ -18,7 +18,6 @@
  * Time Complexity:
  * - get_dependency_map(): O(1) amortized (cached in static + database)
  * - build_dependency_map(): O(n * m) where n = plugins, m = avg file size for analysis
- * - resolve_dependencies(): O(k + e) where k = plugins to load, e = total edges
  * - detect_circular_dependencies(): O(V + E) using DFS with coloring
  *
  * Space Complexity:
@@ -27,7 +26,6 @@
  *
  * @package SamybaxyHyperdrive
  * @since 6.0.0
- * @version 6.0.2
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -65,13 +63,6 @@ class SHYPDR_Dependency_Detector {
     private static $cached_map = null;
 
     /**
-     * Static cache for circular dependencies
-     *
-     * @var array|null
-     */
-    private static $circular_deps_cache = null;
-
-    /**
      * Track if WP_Plugin_Dependencies is available
      *
      * @var bool|null
@@ -79,277 +70,18 @@ class SHYPDR_Dependency_Detector {
     private static $wp_deps_available = null;
 
     /**
-     * Plugins that exist under more than one folder name. The MU-loader has its
-     * own copy ($slug_aliases).
-     *
-     * @var array
-     */
-    private static $slug_aliases = [
-        'affiliatewp'  => 'affiliate-wp',
-        'affiliate-wp' => 'affiliatewp',
-    ];
-
-    /**
-     * Add the other folder name of every plugin in a list that has one.
+     * Add the other folder name of every plugin in a list that has one. The MU-loader
+     * has its own list ($slug_aliases).
      *
      * @param array $slugs Plugin slugs
      * @return array
      */
     public static function with_aliases( $slugs ) {
         foreach ( $slugs as $slug ) {
-            if ( isset( self::$slug_aliases[ $slug ] ) ) {
-                $slugs[] = self::$slug_aliases[ $slug ];
-            }
+            $slugs = array_merge( $slugs, SHYPDR_Ecosystems::get( $slug, 'alias' ) );
         }
         return array_values( array_unique( $slugs ) );
     }
-
-    /**
-     * Known ecosystem patterns for fallback/validation
-     * These are hardcoded relationships that may not be declared in headers
-     *
-     * @var array
-     */
-    private static $known_ecosystems = [
-        'elementor' => [
-            'elementor-pro',
-            'the-plus-addons-for-elementor-page-builder',
-            'jetelements-for-elementor',
-            'jetelementor',
-        ],
-        'woocommerce' => [
-            'woocommerce-subscriptions',
-            'woocommerce-memberships',
-            'woocommerce-product-bundles',
-            'woocommerce-smart-coupons',
-            'jet-woo-builder',
-            'jet-woo-product-gallery',
-            // Payment gateways - CRITICAL for checkout
-            'woocommerce-gateway-stripe',
-            'woocommerce-stripe-gateway',
-            'stripe',
-            'stripe-for-woocommerce',
-            'stripe-payments',
-            'woocommerce-payments',
-            'woocommerce-paypal-payments',
-            'woo-paystack',
-            'paystack',
-        ],
-        'jet-engine' => [
-            'jet-menu',
-            'jet-blocks',
-            'jet-elements',
-            'jet-tabs',
-            'jet-popup',
-            'jet-smart-filters',
-            'jet-blog',
-            'jet-search',
-            'jet-reviews',
-            'jet-compare-wishlist',
-            'jet-tricks',
-            'jet-theme-core',
-            'jetformbuilder',
-            'jet-woo-builder',
-            'jet-woo-product-gallery',
-            'jet-appointments-booking',
-            'jet-booking',
-            'jet-engine-trim-callback',
-            'jet-engine-attachment-link-callback',
-            'jet-engine-custom-visibility-conditions',
-            'jet-engine-dynamic-charts-module',
-            'jet-engine-dynamic-tables-module',
-        ],
-        'learnpress' => [
-            'learnpress-prerequisites',
-            'learnpress-course-review',
-            'learnpress-assignments',
-            'learnpress-gradebook',
-            'learnpress-certificates',
-        ],
-        'restrict-content-pro' => [
-            'rcp-content-filter-utility',
-            'rcp-csv-user-import',
-        ],
-        'fluentform' => [
-            'fluentformpro',
-            'fluent-forms-pro',
-        ],
-        'fluent-crm' => [
-            'fluentcrm-pro',
-        ],
-        'uncanny-automator' => [
-            'uncanny-automator-pro',
-        ],
-        'affiliatewp' => [
-            'affiliatewp-allowed-products',
-            'affiliatewp-recurring-referrals',
-        ],
-    ];
-
-    /**
-     * Class name to plugin slug mapping for code analysis
-     *
-     * @var array
-     */
-    private static $class_to_slug = [
-        'WooCommerce'                                    => 'woocommerce',
-        'Elementor\\Plugin'                              => 'elementor',
-        'Elementor\\Core\\Base\\Module'                  => 'elementor',
-        'ElementorPro\\Plugin'                           => 'elementor-pro',
-        'Jet_Engine'                                     => 'jet-engine',
-        'Jet_Engine_Base_Module'                         => 'jet-engine',
-        'LearnPress'                                     => 'learnpress',
-        'LP_Course'                                      => 'learnpress',
-        'RCP_Requirements_Check'                         => 'restrict-content-pro',
-        'Restrict_Content_Pro'                           => 'restrict-content-pro',
-        'FluentForm\\Framework\\Foundation\\Application' => 'fluentform',
-        'FluentCrm\\App\\App'                            => 'fluent-crm',
-        'Jetstylemanager'                                => 'jetstylemanager',
-        'AffiliateWP'                                    => 'affiliatewp',
-        'Affiliate_WP'                                   => 'affiliatewp',
-        'bbPress'                                        => 'bbpress',
-        'BuddyPress'                                     => 'buddypress',
-        'GravityForms'                                   => 'gravityforms',
-        'GFAPI'                                          => 'gravityforms',
-        'Tribe__Events__Main'                            => 'the-events-calendar',
-    ];
-
-    /**
-     * Constant to plugin slug mapping for code analysis
-     *
-     * @var array
-     */
-    private static $constant_to_slug = [
-        'ELEMENTOR_VERSION'         => 'elementor',
-        'ELEMENTOR_PRO_VERSION'     => 'elementor-pro',
-        'WC_VERSION'                => 'woocommerce',
-        'WOOCOMMERCE_VERSION'       => 'woocommerce',
-        'JET_ENGINE_VERSION'        => 'jet-engine',
-        'LEARNPRESS_VERSION'        => 'learnpress',
-        'RCP_PLUGIN_VERSION'        => 'restrict-content-pro',
-        'FLUENTFORM_VERSION'        => 'fluentform',
-        'JETSTYLEMANAGER_VERSION'   => 'jetstylemanager',
-        'JETSTYLEMANAGER_ACTIVE'    => 'jetstylemanager',
-        'JETSTYLEMANAGER_PATH'      => 'jetstylemanager',
-        'JETSTYLEMANAGER_SLUG'      => 'jetstylemanager',
-        'JETSTYLEMANAGER_NAME'      => 'jetstylemanager',
-        'JETSTYLEMANAGER_URL'       => 'jetstylemanager',
-        'JETSTYLEMANAGER_FILE'      => 'jetstylemanager',
-        'JETSTYLEMANAGER_PLUGIN_BASENAME' => 'jetstylemanager',
-        'JETSTYLEMANAGER_PLUGIN_DIR'      => 'jetstylemanager',
-        'JETSTYLEMANAGER_PLUGIN_URL'      => 'jetstylemanager',
-        'JETSTYLEMANAGER_PLUGIN_FILE'     => 'jetstylemanager',
-        'JETSTYLEMANAGER_PLUGIN_SLUG'     => 'jetstylemanager',
-        'JETSTYLEMANAGER_PLUGIN_NAME'     => 'jetstylemanager',
-        'JETSTYLEMANAGER_PLUGIN_VERSION'  => 'jetstylemanager',
-        'JETSTYLEMANAGER_PLUGIN_PREFIX'   => 'jetstylemanager',
-        'JETSTYLEMANAGER_PLUGIN_DIR_PATH' => 'jetstylemanager',
-        'JETSTYLEMANAGER_PLUGIN_DIR_URL'  => 'jetstylemanager',
-        'JETSTYLEMANAGER_PLUGIN_BASENAME_DIR' => 'jetstylemanager',
-        'JETSTYLEMANAGER_PLUGIN_BASENAME_FILE' => 'jetstylemanager',
-        'JET_SM_VERSION'            => 'jet-style-manager',
-        'JETELEMENTS_VERSION'       => 'jet-elements',
-        'JET_MENU_VERSION'          => 'jet-menu',
-        'JET_BLOCKS_VERSION'        => 'jet-blocks',
-        'JET_SMART_FILTERS_VERSION' => 'jet-smart-filters',
-        'JET_POPUP_VERSION'         => 'jet-popup',
-        'JETWOOBUILDER_VERSION'     => 'jet-woo-builder',
-        'JETWOOGALLERY_VERSION'     => 'jet-woo-product-gallery',
-        'JETFORMBUILDER_VERSION'    => 'jetformbuilder',
-        'JETWOO_BUILDER_VERSION'    => 'jet-woo-builder',
-        'JETWOO_PRODUCT_GALLERY_VERSION' => 'jet-woo-product-gallery',
-        'JETWOO_PRODUCT_GALLERY'    => 'jet-woo-product-gallery',
-        'JETWOO_BUILDER'            => 'jet-woo-builder',
-        'JETWOO_BUILDER_URL'        => 'jet-woo-builder',
-        'JETWOO_BUILDER_PATH'       => 'jet-woo-builder',
-        'JETWOO_BUILDER_FILE'       => 'jet-woo-builder',
-        'JETWOO_BUILDER_SLUG'       => 'jet-woo-builder',
-        'JETWOO_BUILDER_NAME'       => 'jet-woo-builder',
-        'JETWOO_BUILDER_PLUGIN_FILE' => 'jet-woo-builder',
-        'JETWOO_BUILDER_PLUGIN_SLUG' => 'jet-woo-builder',
-        'JETWOO_BUILDER_PLUGIN_NAME' => 'jet-woo-builder',
-        'JETWOO_BUILDER_PLUGIN_VERSION' => 'jet-woo-builder',
-        'JETWOO_BUILDER_PLUGIN_PREFIX' => 'jet-woo-builder',
-        'JETWOO_BUILDER_PLUGIN_DIR_PATH' => 'jet-woo-builder',
-        'JETWOO_BUILDER_PLUGIN_DIR_URL' => 'jet-woo-builder',
-        'JETWOO_BUILDER_PLUGIN_BASENAME_DIR' => 'jet-woo-builder',
-        'JETWOO_BUILDER_PLUGIN_BASENAME_FILE' => 'jet-woo-builder',
-        'JETWOO_BUILDER_PLUGIN_BASENAME' => 'jet-woo-builder',
-        'JETWOO_BUILDER_PLUGIN_DIR' => 'jet-woo-builder',
-        'JETWOO_BUILDER_PLUGIN_URL' => 'jet-woo-builder',
-        'JETWOO_PRODUCT_GALLERY_VERSION' => 'jet-woo-product-gallery',
-        'JETWOO_PRODUCT_GALLERY_URL' => 'jet-woo-product-gallery',
-        'JETWOO_PRODUCT_GALLERY_PATH' => 'jet-woo-product-gallery',
-        'JETWOO_PRODUCT_GALLERY_FILE' => 'jet-woo-product-gallery',
-        'JETWOO_PRODUCT_GALLERY_SLUG' => 'jet-woo-product-gallery',
-        'JETWOO_PRODUCT_GALLERY_NAME' => 'jet-woo-product-gallery',
-        'JETWOO_PRODUCT_GALLERY_PLUGIN_FILE' => 'jet-woo-product-gallery',
-        'JETWOO_PRODUCT_GALLERY_PLUGIN_SLUG' => 'jet-woo-product-gallery',
-        'JETWOO_PRODUCT_GALLERY_PLUGIN_NAME' => 'jet-woo-product-gallery',
-        'AFFILIATEWP_VERSION'       => 'affiliatewp',
-        'AFFILIATE_WP_VERSION'      => 'affiliatewp',
-    ];
-
-    /**
-     * Hook pattern to plugin slug mapping for code analysis
-     *
-     * @var array
-     */
-    private static $hook_to_slug = [
-        'elementor/'                     => 'elementor',
-        'elementor_pro/'                 => 'elementor-pro',
-        'woocommerce_'                   => 'woocommerce',
-        'woocommerce/'                   => 'woocommerce',
-        'jet-engine/'                    => 'jet-engine',
-        'jet_engine/'                    => 'jet-engine',
-        'jet_engine_'                    => 'jet-engine',
-        'learnpress_'                    => 'learnpress',
-        'learnpress/'                    => 'learnpress',
-        'learn_press_'                   => 'learnpress',
-        'learn-press/'                   => 'learnpress',
-        'rcp_'                           => 'restrict-content-pro',
-        'fluentform_'                    => 'fluentform',
-        'fluentform/'                    => 'fluentform',
-        'fluentcrm_'                     => 'fluent-crm',
-        'fluentcrm/'                     => 'fluent-crm',
-        'jetstylemanager_'               => 'jetstylemanager',
-        'jetstylemanager/'               => 'jetstylemanager',
-        'jet_style_manager_'             => 'jet-style-manager',
-        'jet-style-manager/'             => 'jet-style-manager',
-        'jet-menu/'                      => 'jet-menu',
-        'jet_menu/'                      => 'jet-menu',
-        'jet_menu_'                      => 'jet-menu',
-        'jet-blocks/'                    => 'jet-blocks',
-        'jet_blocks/'                    => 'jet-blocks',
-        'jet_blocks_'                    => 'jet-blocks',
-        'jet-elements/'                  => 'jet-elements',
-        'jet_elements/'                  => 'jet-elements',
-        'jet_elements_'                  => 'jet-elements',
-        'jet-smart-filters/'             => 'jet-smart-filters',
-        'jet_smart_filters/'             => 'jet-smart-filters',
-        'jet_smart_filters_'             => 'jet-smart-filters',
-        'jet-popup/'                     => 'jet-popup',
-        'jet_popup/'                     => 'jet-popup',
-        'jet_popup_'                     => 'jet-popup',
-        'jet-woo-builder/'               => 'jet-woo-builder',
-        'jet_woo_builder/'               => 'jet-woo-builder',
-        'jet_woo_builder_'               => 'jet-woo-builder',
-        'jet-woo-product-gallery/'       => 'jet-woo-product-gallery',
-        'jet_woo_product_gallery/'       => 'jet-woo-product-gallery',
-        'jet_woo_product_gallery_'       => 'jet-woo-product-gallery',
-        'jetformbuilder/'                => 'jetformbuilder',
-        'jet_form_builder/'              => 'jetformbuilder',
-        'jet_form_builder_'              => 'jetformbuilder',
-        'affiliatewp_'                   => 'affiliatewp',
-        'affiliate_wp_'                  => 'affiliatewp',
-        'bbp_'                           => 'bbpress',
-        'bbpress/'                       => 'bbpress',
-        'bp_'                            => 'buddypress',
-        'buddypress/'                    => 'buddypress',
-        'gform_'                         => 'gravityforms',
-        'gravityforms/'                  => 'gravityforms',
-        'tribe_events_'                  => 'the-events-calendar',
-    ];
 
     /**
      * Check if WordPress 6.5+ WP_Plugin_Dependencies is available
@@ -453,7 +185,7 @@ class SHYPDR_Dependency_Detector {
         foreach ( $dependency_map as $slug => $data ) {
             foreach ( $data['depends_on'] as $i => $parent ) {
                 $dependency_map[ $slug ]['depends_on'][ $i ] = SHYPDR_Active_Plugins::from_wporg_slug( $parent, $active_slugs );
-                $alias = self::$slug_aliases[ $parent ] ?? '';
+                $alias = SHYPDR_Ecosystems::get( $parent, 'alias' )[0] ?? '';
                 if ( '' !== $alias && $alias !== $slug && ! in_array( $parent, $active_slugs, true ) && in_array( $alias, $active_slugs, true ) ) {
                     $dependency_map[ $slug ]['depends_on'][ $i ] = $alias;
                 }
@@ -624,7 +356,7 @@ class SHYPDR_Dependency_Detector {
             if ( ! file_exists( $plugin_file ) ) {
                 continue;
             }
-            // The plugin version stands for the lists of class names and hooks above
+            // The plugin version stands for the class names and hooks in ecosystems.php
             $state = SHYPDR_VERSION . ':' . filemtime( $plugin_file ) . ':' . filesize( $plugin_file );
             if ( ( $known[ $plugin_path ][0] ?? '' ) !== $state || ! is_array( $known[ $plugin_path ][1] ?? null ) ) {
                 $known[ $plugin_path ] = [ $state, array_values( self::analyze_code_dependencies( $plugin_file ) ) ];
@@ -747,7 +479,7 @@ class SHYPDR_Dependency_Detector {
         }
 
         // Pattern 1: Check for class_exists() or function_exists() checks
-        foreach ( self::$class_to_slug as $class_name => $plugin_slug ) {
+        foreach ( SHYPDR_Ecosystems::get_map( 'classes' ) as $class_name => $plugin_slug ) {
             // Escape backslashes for class names with namespaces
             $escaped_class = str_replace( '\\', '\\\\', $class_name );
             if ( false !== strpos( $content, $class_name ) ||
@@ -757,14 +489,14 @@ class SHYPDR_Dependency_Detector {
         }
 
         // Pattern 2: Check for defined constants
-        foreach ( self::$constant_to_slug as $constant => $plugin_slug ) {
+        foreach ( SHYPDR_Ecosystems::get_map( 'constants' ) as $constant => $plugin_slug ) {
             if ( false !== strpos( $content, $constant ) ) {
                 $dependencies[] = $plugin_slug;
             }
         }
 
         // Pattern 3: Check for plugin-specific hooks
-        foreach ( self::$hook_to_slug as $pattern => $plugin_slug ) {
+        foreach ( SHYPDR_Ecosystems::get_map( 'hooks' ) as $pattern => $plugin_slug ) {
             if ( false !== strpos( $content, $pattern ) ) {
                 $dependencies[] = $plugin_slug;
             }
@@ -783,56 +515,7 @@ class SHYPDR_Dependency_Detector {
         $slug = SHYPDR_Active_Plugins::get_slug( $plugin_path );
         $dependencies = [];
 
-        // Pattern rules: regex => parent plugin
-        $patterns = [
-            // Jet plugins ecosystem (except jet-engine itself)
-            '/^jet-(?!engine$)/' => 'jet-engine',
-
-            // Elementor ecosystem
-            '/^elementor-pro$/' => 'elementor',
-            '/-for-elementor/' => 'elementor',
-            '/-elementor-/' => 'elementor',
-
-            // WooCommerce ecosystem
-            '/^woocommerce-(?!$)/' => 'woocommerce',
-            '/^woo-/' => 'woocommerce',
-            '/^wc-/' => 'woocommerce',
-            '/^jet-woo/' => 'woocommerce',
-            '/-for-woocommerce/' => 'woocommerce',
-            '/-woocommerce$/' => 'woocommerce',
-
-            // LearnPress ecosystem
-            '/^learnpress-/' => 'learnpress',
-
-            // Fluent ecosystem
-            '/^fluentformpro$/' => 'fluentform',
-            '/^fluent-forms-pro$/' => 'fluentform',
-            '/^fluentcrm-pro$/' => 'fluent-crm',
-
-            // Restrict Content Pro ecosystem
-            '/^rcp-/' => 'restrict-content-pro',
-
-            // AffiliateWP ecosystem
-            '/^affiliatewp-/' => 'affiliatewp',
-            '/^affiliate-wp-/' => 'affiliatewp',
-
-            // Uncanny Automator
-            '/^uncanny-automator-pro$/' => 'uncanny-automator',
-
-            // bbPress ecosystem
-            '/^bbpress-/' => 'bbpress',
-            '/-for-bbpress/' => 'bbpress',
-
-            // BuddyPress ecosystem
-            '/^buddypress-/' => 'buddypress',
-            '/-for-buddypress/' => 'buddypress',
-
-            // Gravity Forms ecosystem
-            '/^gravityforms-/' => 'gravityforms',
-            '/^gf-/' => 'gravityforms',
-        ];
-
-        foreach ( $patterns as $pattern => $parent_plugin ) {
+        foreach ( SHYPDR_Ecosystems::get_name_patterns() as $pattern => $parent_plugin ) {
             if ( preg_match( $pattern, $slug ) && $slug !== $parent_plugin ) {
                 $dependencies[] = $parent_plugin;
             }
@@ -858,7 +541,7 @@ class SHYPDR_Dependency_Detector {
             $active_slugs[ SHYPDR_Active_Plugins::get_slug( $plugin_path ) ] = true;
         }
 
-        foreach ( self::$known_ecosystems as $parent => $children ) {
+        foreach ( SHYPDR_Ecosystems::get_all( 'children' ) as $parent => $children ) {
             foreach ( $children as $child ) {
                 // Only process if child plugin is actually active
                 if ( ! isset( $active_slugs[ $child ] ) ) {
@@ -983,140 +666,20 @@ class SHYPDR_Dependency_Detector {
     }
 
     /**
-     * Check if a plugin has circular dependencies
-     *
-     * @param string $plugin_slug Plugin slug to check
-     * @return bool|array False if no circular deps, or array with the conflicting plugin
-     */
-    public static function has_circular_dependency( $plugin_slug ) {
-        $map = self::get_dependency_map();
-
-        if ( isset( $map[ $plugin_slug ]['has_circular'] ) && $map[ $plugin_slug ]['has_circular'] ) {
-            return [
-                'has_circular'  => true,
-                'circular_with' => $map[ $plugin_slug ]['circular_with'] ?? 'unknown',
-            ];
-        }
-
-        return false;
-    }
-
-    /**
-     * Get all circular dependencies
-     *
-     * @return array Array of circular dependency pairs
-     */
-    public static function get_circular_dependencies() {
-        if ( null !== self::$circular_deps_cache ) {
-            return self::$circular_deps_cache;
-        }
-
-        self::$circular_deps_cache = get_option( self::CIRCULAR_DEPS_OPTION, [] );
-        return self::$circular_deps_cache;
-    }
-
-    /**
-     * Resolve dependencies for a set of plugins (BFS approach)
-     *
-     * Given a set of required plugin slugs, returns the full set including
-     * all transitive dependencies, properly handling:
-     * - Direct dependencies (what the plugin requires)
-     * - Reverse dependencies (what requires the plugin, if active)
-     * - Circular dependency protection
-     *
-     * Time Complexity: O(k + e) where k = plugins to process, e = edges traversed
-     * Space Complexity: O(k) for the queue and result set
-     *
-     * @param array $required_slugs Initial set of required plugin slugs
-     * @param array $active_plugins Full list of active plugins (for reverse dep check)
-     * @param bool  $include_reverse Whether to include reverse dependencies
-     * @return array Complete set of plugins to load
-     */
-    public static function resolve_dependencies( $required_slugs, $active_plugins = [], $include_reverse = true ) {
-        $dependency_map = self::get_dependency_map();
-        $circular_deps = self::get_circular_dependencies();
-
-        // Build active slugs set for O(1) lookup
-        $active_set = [];
-        foreach ( $active_plugins as $plugin_path ) {
-            $slug = SHYPDR_Active_Plugins::get_slug( $plugin_path );
-            $active_set[ $slug ] = true;
-        }
-
-        // Build circular deps set for O(1) lookup
-        $circular_set = [];
-        foreach ( $circular_deps as $pair ) {
-            $circular_set[ $pair[0] . '|' . $pair[1] ] = true;
-            $circular_set[ $pair[1] . '|' . $pair[0] ] = true;
-        }
-
-        $to_load = [];
-        $queue = $required_slugs;
-        $max_iterations = 1000; // Safety limit to prevent infinite loops
-        $iterations = 0;
-
-        while ( ! empty( $queue ) && $iterations < $max_iterations ) {
-            $iterations++;
-            $slug = array_shift( $queue );
-
-            // Skip if already processed
-            if ( isset( $to_load[ $slug ] ) ) {
-                continue;
-            }
-
-            $to_load[ $slug ] = true;
-
-            // Add direct dependencies
-            if ( isset( $dependency_map[ $slug ]['depends_on'] ) ) {
-                foreach ( $dependency_map[ $slug ]['depends_on'] as $dep ) {
-                    // Check for circular dependency before adding
-                    $pair_key = $slug . '|' . $dep;
-                    if ( isset( $circular_set[ $pair_key ] ) ) {
-                        // Skip circular dependency but log it
-                        continue;
-                    }
-
-                    if ( ! isset( $to_load[ $dep ] ) ) {
-                        $queue[] = $dep;
-                    }
-                }
-            }
-
-            // Add reverse dependencies (children that depend on this plugin)
-            if ( $include_reverse && isset( $dependency_map[ $slug ]['plugins_depending'] ) ) {
-                foreach ( $dependency_map[ $slug ]['plugins_depending'] as $rdep ) {
-                    // Only add if the reverse dependency is active
-                    if ( ! isset( $to_load[ $rdep ] ) && isset( $active_set[ $rdep ] ) ) {
-                        // Check for circular dependency
-                        $pair_key = $slug . '|' . $rdep;
-                        if ( ! isset( $circular_set[ $pair_key ] ) ) {
-                            $queue[] = $rdep;
-                        }
-                    }
-                }
-            }
-        }
-
-        return array_keys( $to_load );
-    }
-
-    /**
      * Forget what has been read in this request
      */
     public static function flush() {
         self::$cached_map = null;
-        self::$circular_deps_cache = null;
     }
 
     /**
      * Rebuild dependency map and clear all caches
      *
-     * @return array Statistics about the rebuild
+     * @return int Number of plugins in the map
      */
     public static function rebuild_dependency_map() {
         // Clear all caches
         self::$cached_map = null;
-        self::$circular_deps_cache = null;
         delete_option( self::DEPENDENCY_MAP_OPTION );
         delete_option( self::CIRCULAR_DEPS_OPTION );
 
@@ -1124,66 +687,7 @@ class SHYPDR_Dependency_Detector {
         $map = self::build_dependency_map();
         update_option( self::DEPENDENCY_MAP_OPTION, $map, false );
 
-        // Get circular deps that were detected during build
-        $circular = get_option( self::CIRCULAR_DEPS_OPTION, [] );
-
-        return [
-            'total_plugins'                 => count( $map ),
-            'plugins_with_dependencies'     => count( array_filter( $map, function( $data ) {
-                return ! empty( $data['depends_on'] );
-            } ) ),
-            'total_dependency_relationships' => array_sum( array_map( function( $data ) {
-                return count( $data['depends_on'] );
-            }, $map ) ),
-            'circular_dependencies'         => count( $circular ),
-            'detection_sources'             => self::count_detection_sources( $map ),
-        ];
-    }
-
-    /**
-     * Count detection sources for statistics
-     *
-     * @param array $map Dependency map
-     * @return array Source counts
-     */
-    private static function count_detection_sources( $map ) {
-        $sources = [
-            'wp_core'   => 0,
-            'header'    => 0,
-            'code'      => 0,
-            'pattern'   => 0,
-            'ecosystem' => 0,
-            'heuristic' => 0,
-            'inferred'  => 0,
-        ];
-
-        foreach ( $map as $data ) {
-            $source = $data['source'] ?? 'unknown';
-            if ( isset( $sources[ $source ] ) ) {
-                $sources[ $source ]++;
-            }
-        }
-
-        return $sources;
-    }
-
-    /**
-     * Clear dependency cache
-     */
-    public static function clear_cache() {
-        self::$cached_map = null;
-        self::$circular_deps_cache = null;
-        delete_option( self::DEPENDENCY_MAP_OPTION );
-        delete_option( self::CIRCULAR_DEPS_OPTION );
-    }
-
-    /**
-     * Get known ecosystem relationships (parent => children)
-     *
-     * @return array
-     */
-    public static function get_known_ecosystems() {
-        return self::$known_ecosystems;
+        return count( $map );
     }
 
     /**
@@ -1193,197 +697,14 @@ class SHYPDR_Dependency_Detector {
      */
     public static function get_stats() {
         $map = self::get_dependency_map();
-        $circular = self::get_circular_dependencies();
-
-        $total_plugins = count( $map );
-        $plugins_with_deps = 0;
-        $total_dependencies = 0;
-        $max_deps = 0;
-        $plugin_with_most_deps = '';
-
-        foreach ( $map as $plugin => $data ) {
-            $dep_count = count( $data['depends_on'] ?? [] );
-            if ( $dep_count > 0 ) {
-                $plugins_with_deps++;
-                $total_dependencies += $dep_count;
-                if ( $dep_count > $max_deps ) {
-                    $max_deps = $dep_count;
-                    $plugin_with_most_deps = $plugin;
-                }
-            }
-        }
+        $counts = array_filter( array_map( function( $data ) {
+            return count( $data['depends_on'] ?? [] );
+        }, $map ) );
 
         return [
-            'total_plugins'                  => $total_plugins,
-            'plugins_with_dependencies'      => $plugins_with_deps,
-            'total_dependency_relationships' => $total_dependencies,
-            'circular_dependencies'          => count( $circular ),
-            'circular_pairs'                 => $circular,
-            'max_dependencies'               => $max_deps,
-            'plugin_with_most_dependencies'  => $plugin_with_most_deps,
-            'wp_plugin_dependencies_available' => self::is_wp_plugin_dependencies_available(),
-            'detection_sources'              => self::count_detection_sources( $map ),
+            'total_plugins'                  => count( $map ),
+            'plugins_with_dependencies'      => count( $counts ),
+            'total_dependency_relationships' => array_sum( $counts ),
         ];
-    }
-
-    /**
-     * Add custom dependency relationship
-     *
-     * @param string $child_plugin Plugin that depends on another
-     * @param string $parent_plugin Plugin that is required
-     * @return bool Success
-     */
-    public static function add_custom_dependency( $child_plugin, $parent_plugin ) {
-        // Validate slugs
-        if ( ! self::is_valid_slug( $child_plugin ) || ! self::is_valid_slug( $parent_plugin ) ) {
-            return false;
-        }
-
-        // Prevent self-dependency
-        if ( $child_plugin === $parent_plugin ) {
-            return false;
-        }
-
-        $map = get_option( self::DEPENDENCY_MAP_OPTION, [] );
-
-        // Initialize child if needed
-        if ( ! isset( $map[ $child_plugin ] ) ) {
-            $map[ $child_plugin ] = [
-                'depends_on'        => [],
-                'plugins_depending' => [],
-                'source'            => 'custom',
-            ];
-        }
-
-        // Add dependency if not exists
-        if ( ! in_array( $parent_plugin, $map[ $child_plugin ]['depends_on'], true ) ) {
-            $map[ $child_plugin ]['depends_on'][] = $parent_plugin;
-        }
-
-        // Initialize parent if needed
-        if ( ! isset( $map[ $parent_plugin ] ) ) {
-            $map[ $parent_plugin ] = [
-                'depends_on'        => [],
-                'plugins_depending' => [],
-                'source'            => 'custom',
-            ];
-        }
-
-        // Add reverse dependency if not exists
-        if ( ! in_array( $child_plugin, $map[ $parent_plugin ]['plugins_depending'], true ) ) {
-            $map[ $parent_plugin ]['plugins_depending'][] = $child_plugin;
-        }
-
-        // Check for circular dependency before saving
-        $test_circular = self::detect_circular_dependencies( $map );
-        foreach ( $test_circular as $pair ) {
-            if ( in_array( $child_plugin, $pair, true ) && in_array( $parent_plugin, $pair, true ) ) {
-                // This would create a circular dependency
-                return false;
-            }
-        }
-
-        // Clear cache and save
-        self::$cached_map = null;
-        return update_option( self::DEPENDENCY_MAP_OPTION, $map, false );
-    }
-
-    /**
-     * Remove custom dependency relationship
-     *
-     * @param string $child_plugin Plugin that depends on another
-     * @param string $parent_plugin Plugin that is required
-     * @return bool Success
-     */
-    public static function remove_custom_dependency( $child_plugin, $parent_plugin ) {
-        $map = get_option( self::DEPENDENCY_MAP_OPTION, [] );
-
-        $modified = false;
-
-        // Remove from child's depends_on
-        if ( isset( $map[ $child_plugin ]['depends_on'] ) ) {
-            $key = array_search( $parent_plugin, $map[ $child_plugin ]['depends_on'], true );
-            if ( false !== $key ) {
-                unset( $map[ $child_plugin ]['depends_on'][ $key ] );
-                $map[ $child_plugin ]['depends_on'] = array_values( $map[ $child_plugin ]['depends_on'] );
-                $modified = true;
-            }
-        }
-
-        // Remove from parent's plugins_depending
-        if ( isset( $map[ $parent_plugin ]['plugins_depending'] ) ) {
-            $key = array_search( $child_plugin, $map[ $parent_plugin ]['plugins_depending'], true );
-            if ( false !== $key ) {
-                unset( $map[ $parent_plugin ]['plugins_depending'][ $key ] );
-                $map[ $parent_plugin ]['plugins_depending'] = array_values( $map[ $parent_plugin ]['plugins_depending'] );
-                $modified = true;
-            }
-        }
-
-        if ( $modified ) {
-            self::$cached_map = null;
-            return update_option( self::DEPENDENCY_MAP_OPTION, $map, false );
-        }
-
-        return false;
-    }
-
-    /**
-     * Get dependencies for a specific plugin
-     *
-     * @param string $plugin_slug Plugin slug
-     * @return array Array of dependency slugs
-     */
-    public static function get_plugin_dependencies( $plugin_slug ) {
-        $map = self::get_dependency_map();
-
-        if ( isset( $map[ $plugin_slug ]['depends_on'] ) ) {
-            return $map[ $plugin_slug ]['depends_on'];
-        }
-
-        return [];
-    }
-
-    /**
-     * Get plugins that depend on a specific plugin
-     *
-     * @param string $plugin_slug Plugin slug
-     * @return array Array of dependent plugin slugs
-     */
-    public static function get_plugin_dependents( $plugin_slug ) {
-        $map = self::get_dependency_map();
-
-        if ( isset( $map[ $plugin_slug ]['plugins_depending'] ) ) {
-            return $map[ $plugin_slug ]['plugins_depending'];
-        }
-
-        return [];
-    }
-
-    /**
-     * Check if a plugin is a dependency of any other active plugin
-     *
-     * @param string $plugin_slug Plugin slug to check
-     * @return bool True if other plugins depend on this one
-     */
-    public static function is_required_by_others( $plugin_slug ) {
-        $dependents = self::get_plugin_dependents( $plugin_slug );
-        return ! empty( $dependents );
-    }
-
-    /**
-     * Get the detection source for a plugin's dependencies
-     *
-     * @param string $plugin_slug Plugin slug
-     * @return string Source type (wp_core, header, code, pattern, ecosystem, custom, unknown)
-     */
-    public static function get_detection_source( $plugin_slug ) {
-        $map = self::get_dependency_map();
-
-        if ( isset( $map[ $plugin_slug ]['source'] ) ) {
-            return $map[ $plugin_slug ]['source'];
-        }
-
-        return 'unknown';
     }
 }

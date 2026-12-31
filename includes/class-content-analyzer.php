@@ -18,362 +18,6 @@ if (!defined('ABSPATH')) {
 class SHYPDR_Content_Analyzer {
 
     /**
-     * Shortcode to plugin mapping
-     */
-    private static $shortcode_map = [
-        // WooCommerce
-        'woocommerce_cart' => 'woocommerce',
-        'woocommerce_checkout' => 'woocommerce',
-        'woocommerce_my_account' => 'woocommerce',
-        'woocommerce_order_tracking' => 'woocommerce',
-        'products' => 'woocommerce',
-        'product' => 'woocommerce',
-        'product_page' => 'woocommerce',
-        'product_category' => 'woocommerce',
-        'product_categories' => 'woocommerce',
-        'add_to_cart' => 'woocommerce',
-        'add_to_cart_url' => 'woocommerce',
-        'shop_messages' => 'woocommerce',
-        'recent_products' => 'woocommerce',
-        'sale_products' => 'woocommerce',
-        'best_selling_products' => 'woocommerce',
-        'top_rated_products' => 'woocommerce',
-        'featured_products' => 'woocommerce',
-        'related_products' => 'woocommerce',
-
-        // LearnPress
-        'learn_press_profile' => 'learnpress',
-        'learn_press_become_teacher_form' => 'learnpress',
-        'learn_press_checkout' => 'learnpress',
-        'learn_press_courses' => 'learnpress',
-        'learn_press_popular_courses' => 'learnpress',
-        'learn_press_featured_courses' => 'learnpress',
-        'learn_press_recent_courses' => 'learnpress',
-
-        // Fluent Forms
-        'fluentform' => 'fluentform',
-        'fluentform_modal' => 'fluentform',
-        'fluentform_info' => 'fluentform',
-
-        // JetFormBuilder
-        'jet_fb_form' => 'jetformbuilder',
-
-        // Contact Form 7
-        'contact-form-7' => 'contact-form-7',
-        'contact-form' => 'contact-form-7',
-
-        // Restrict Content Pro
-        'register_form' => 'restrict-content-pro',
-        'login_form' => 'restrict-content-pro',
-        'rcp_registration_form' => 'restrict-content-pro',
-        'rcp_login_form' => 'restrict-content-pro',
-        'restrict' => 'restrict-content-pro',
-
-        // AffiliateWP
-        'affiliate_area' => 'affiliatewp',
-        'affiliate_login' => 'affiliatewp',
-        'affiliate_registration' => 'affiliatewp',
-        'affiliate_referral_url' => 'affiliatewp',
-        'affiliate_creatives' => 'affiliatewp',
-
-        // FluentCRM
-        'fluentcrm_forms' => 'fluent-crm',
-        'fluentcrm_subscriber_info' => 'fluent-crm',
-
-        // JetEngine
-        'jet_engine' => 'jet-engine',
-        'jet_listing_grid' => 'jet-engine',
-        'jet_listing' => 'jet-engine',
-
-        // JetSmartFilters
-        'jet_smart_filters' => 'jet-smart-filters',
-
-        // JetSearch
-        'jet_ajax_search' => 'jet-search',
-
-        // JetTabs
-        'jet_tabs' => 'jet-tabs',
-
-        // JetPopup
-        'jet_popup' => 'jet-popup',
-
-        // JetCompareWishlist
-        'jet_compare' => 'jet-compare-wishlist',
-        'jet_wishlist' => 'jet-compare-wishlist',
-
-        // JetReviews
-        'jet_reviews' => 'jet-reviews',
-
-        // JetBlog
-        'jet_blog_posts' => 'jet-blog',
-        'jet_blog_smart_posts' => 'jet-blog',
-
-        // Gallery plugins
-        'gallery' => null, // Standard WP gallery
-        'envira-gallery' => 'envira-gallery-lite',
-        'foo-gallery' => 'foogallery',
-
-        // Presto Player
-        'presto_player' => 'presto-player',
-        'presto_video' => 'presto-player',
-        'presto-player' => 'presto-player',
-
-        // EmbedPress
-        'embedpress' => 'embedpress',
-        'embed_press' => 'embedpress',
-    ];
-
-    /**
-     * Elementor widget to plugin mapping, exact names
-     */
-    private static $elementor_widget_map = [
-        // WooCommerce widgets
-        'woocommerce-products' => 'woocommerce',
-        'woocommerce-product-add-to-cart' => 'woocommerce',
-        'wc-add-to-cart' => 'woocommerce',
-        'wc-categories' => 'woocommerce',
-        'wc-products' => 'woocommerce',
-        'woocommerce-cart' => 'woocommerce',
-        'woocommerce-checkout' => 'woocommerce',
-        'woocommerce-my-account' => 'woocommerce',
-        'woocommerce-purchase-summary' => 'woocommerce',
-        'woocommerce-menu-cart' => 'woocommerce',
-        'wc-mini-cart' => 'woocommerce',
-        'woocommerce-mini-cart' => 'woocommerce',
-        'woocommerce-product-images' => 'woocommerce',
-        'woocommerce-product-title' => 'woocommerce',
-        'woocommerce-product-price' => 'woocommerce',
-        'woocommerce-product-rating' => 'woocommerce',
-        'woocommerce-product-stock' => 'woocommerce',
-        'woocommerce-product-meta' => 'woocommerce',
-        'woocommerce-product-short-description' => 'woocommerce',
-        'woocommerce-product-content' => 'woocommerce',
-        'woocommerce-product-data-tabs' => 'woocommerce',
-        'woocommerce-product-additional-information' => 'woocommerce',
-        'woocommerce-product-related' => 'woocommerce',
-        'woocommerce-product-upsell' => 'woocommerce',
-        'woocommerce-archive-products' => 'woocommerce',
-        'woocommerce-archive-description' => 'woocommerce',
-        'woocommerce-product-categories' => 'woocommerce',
-        'woocommerce-breadcrumb' => 'woocommerce',
-        'woocommerce-notices' => 'woocommerce',
-
-        // JetEngine widgets
-        'jet-listing-grid' => 'jet-engine',
-        'jet-listing-dynamic-field' => 'jet-engine',
-        'jet-listing-dynamic-image' => 'jet-engine',
-        'jet-listing-dynamic-link' => 'jet-engine',
-        'jet-listing-dynamic-meta' => 'jet-engine',
-        'jet-listing-dynamic-terms' => 'jet-engine',
-        'jet-listing-dynamic-repeater' => 'jet-engine',
-        'jet-engine-maps-listing' => 'jet-engine',
-        'jet-engine-booking-form' => 'jet-engine',
-
-        // JetElements widgets
-        'jet-elements' => 'jet-elements',
-        'jet-carousel' => 'jet-elements',
-        'jet-slider' => 'jet-elements',
-        'jet-team-member' => 'jet-elements',
-        'jet-testimonials' => 'jet-elements',
-        'jet-pricing-table' => 'jet-elements',
-        'jet-progress-bar' => 'jet-elements',
-        'jet-circle-progress' => 'jet-elements',
-
-        // JetBlocks widgets
-        'jet-blocks' => 'jet-blocks',
-        'jet-nav-menu' => 'jet-blocks',
-        'jet-breadcrumbs' => 'jet-blocks',
-        'jet-hamburger-panel' => 'jet-blocks',
-        'jet-search' => 'jet-blocks',
-        'jet-login' => 'jet-blocks',
-        'jet-register' => 'jet-blocks',
-
-        // JetMenu widgets
-        'jet-menu' => 'jet-menu',
-        'jet-mega-menu' => 'jet-menu',
-        'jet-custom-menu' => 'jet-menu',
-        'jet-mobile-menu' => 'jet-menu',
-
-        // JetSmartFilters widgets
-        'jet-smart-filters' => 'jet-smart-filters',
-
-        // JetSearch widgets
-        'jet-ajax-search' => 'jet-search',
-
-        // JetTabs widgets
-        'jet-tabs' => 'jet-tabs',
-        'jet-accordion' => 'jet-tabs',
-        'jet-switcher' => 'jet-tabs',
-
-        // JetPopup
-        'jet-popup' => 'jet-popup',
-
-        // JetTricks widgets
-        'jet-tricks' => 'jet-tricks',
-        'jet-unfold' => 'jet-tricks',
-        'jet-view-more' => 'jet-tricks',
-        'jet-hotspots' => 'jet-tricks',
-
-        // JetBlog widgets
-        'jet-blog-posts' => 'jet-blog',
-        'jet-smart-tiles' => 'jet-blog',
-        'jet-text-ticker' => 'jet-blog',
-        'jet-video-playlist' => 'jet-blog',
-
-        // JetReviews
-        'jet-reviews' => 'jet-reviews',
-
-        // Fluent Forms
-        'fluentform' => 'fluentform',
-        'fluent-form-widget' => 'fluentform',
-
-        // Presto Player (Video Player)
-        'presto_video' => 'presto-player',
-        'presto-player' => 'presto-player',
-        'presto_player' => 'presto-player',
-
-        // EmbedPress
-        'embedpress' => 'embedpress',
-        'embed-press' => 'embedpress',
-        'embedpress_document' => 'embedpress',
-        'embedpress_pdf' => 'embedpress',
-
-        // Video Players
-        'video' => null, // Standard WP video
-        'video-player' => null,
-    ];
-
-    /**
-     * Beginnings of Elementor widget names. Longer ones come first, because the
-     * first match wins. The name without the trailing dash matches too.
-     */
-    private static $elementor_widget_prefixes = [
-        'jet-woo-product-gallery-' => 'jet-woo-product-gallery',
-        'jet-smart-filters-' => 'jet-smart-filters',
-        'jet-myaccount-' => 'jet-woo-builder',
-        'jet-checkout-' => 'jet-woo-builder',
-        'jet-thankyou-' => 'jet-woo-builder',
-        'jet-animated-' => 'jet-elements',
-        'jet-wishlist-' => 'jet-compare-wishlist',
-        'woocommerce-' => 'woocommerce',
-        'jet-compare-' => 'jet-compare-wishlist',
-        'jet-reviews-' => 'jet-reviews',
-        'jet-single-' => 'jet-woo-builder',
-        'jet-popup-' => 'jet-popup',
-        'fluentcrm-' => 'fluent-crm',
-        'jet-cart-' => 'jet-woo-builder',
-        'jet-auth-' => 'jet-blocks',
-        'jet-woo-' => 'jet-woo-builder',
-        'wc-' => 'woocommerce',
-    ];
-
-    /**
-     * Gutenberg block to plugin mapping
-     */
-    private static $block_map = [
-        // WooCommerce blocks
-        'woocommerce/' => 'woocommerce',
-
-        // LearnPress blocks
-        'learnpress/' => 'learnpress',
-        'developer/' => 'learnpress', // LP developer blocks
-
-        // JetEngine blocks
-        'jet-engine/' => 'jet-engine',
-
-        // JetFormBuilder blocks
-        'jet-forms/' => 'jetformbuilder',
-
-        // FluentForms blocks
-        'fluentform/' => 'fluentform',
-
-        // Contact Form 7
-        'contact-form-7/' => 'contact-form-7',
-
-        // Presto Player blocks
-        'presto-player/' => 'presto-player',
-
-        // EmbedPress blocks
-        'embedpress/' => 'embedpress',
-    ];
-
-    /**
-     * Post type to plugin mapping
-     */
-    private static $post_type_map = [
-        // WooCommerce
-        'product' => 'woocommerce',
-        'shop_order' => 'woocommerce',
-        'shop_coupon' => 'woocommerce',
-        'product_variation' => 'woocommerce',
-
-        // LearnPress
-        'lp_course' => 'learnpress',
-        'lp_lesson' => 'learnpress',
-        'lp_quiz' => 'learnpress',
-        'lp_question' => 'learnpress',
-        'lp_order' => 'learnpress',
-
-        // JetEngine
-        'jet-engine' => 'jet-engine',
-        'jet-menu' => 'jet-menu',
-        'jet-popup' => 'jet-popup',
-
-        // JetFormBuilder
-        'jet-form-builder' => 'jetformbuilder',
-
-        // JetSmartFilters
-        'jet-smart-filters' => 'jet-smart-filters',
-
-        // JetReviews
-        'jet-reviews' => 'jet-reviews',
-
-        // FluentForms
-        'fluentform' => 'fluentform',
-
-        // Fluent CRM
-        'fc_campaign' => 'fluent-crm',
-        'fc_list' => 'fluent-crm',
-
-        // Restrict Content Pro
-        'rcp_subscription' => 'restrict-content-pro',
-        'rcp_payment' => 'restrict-content-pro',
-
-        // AffiliateWP
-        'affiliate' => 'affiliatewp',
-
-        // Forum
-        'forum' => 'bbpress',
-        'topic' => 'bbpress',
-        'reply' => 'bbpress',
-
-        // Events
-        'tribe_events' => 'the-events-calendar',
-        'tribe_venue' => 'the-events-calendar',
-        'tribe_organizer' => 'the-events-calendar',
-
-        // Presto Player
-        'pp_video_block' => 'presto-player',
-        'presto_player' => 'presto-player',
-
-        // EmbedPress
-        'embedpress' => 'embedpress',
-    ];
-
-    /**
-     * Taxonomy to plugin mapping
-     */
-    private static $taxonomy_map = [
-        'product_cat' => 'woocommerce',
-        'product_tag' => 'woocommerce',
-        'product_brand' => 'woocommerce',
-        'course_category' => 'learnpress',
-        'course_tag' => 'learnpress',
-        'topic-tag' => 'bbpress',
-        'tribe_events_cat' => 'the-events-calendar',
-    ];
-
-    /**
      * Menu links whose plugin need not be loaded, see SHYPDR_Menu_Links::OPTION.
      * Filled by get_sitewide_sources().
      *
@@ -389,6 +33,14 @@ class SHYPDR_Content_Analyzer {
     }
 
     /**
+     * @param string $name Post type or taxonomy
+     * @return string Slug of the known plugin that registers it, or ''
+     */
+    private static function get_plugin_of_type($name) {
+        return SHYPDR_Ecosystems::get_map('post_types')[$name] ?? SHYPDR_Ecosystems::get_map('taxonomies')[$name] ?? '';
+    }
+
+    /**
      * Find the active plugin that registers what a menu item links to.
      *
      * @param string $type 'post_type', 'post_type_archive' or 'taxonomy'
@@ -396,24 +48,10 @@ class SHYPDR_Content_Analyzer {
      * @return string Plugin slug, or '' when it is none that can be missing
      */
     public static function get_plugin_of_menu_target($type, $object) {
-        $map = ['post_type' => self::$post_type_map, 'post_type_archive' => self::$post_type_map, 'taxonomy' => self::$taxonomy_map][$type] ?? [];
+        $map = SHYPDR_Ecosystems::get_map($type === 'taxonomy' ? 'taxonomies' : 'post_types');
         $slugs = isset($map[$object]) ? SHYPDR_Dependency_Detector::with_aliases([$map[$object]]) : [];
         return (string) current(array_intersect($slugs, SHYPDR_Active_Plugins::get_slugs()));
     }
-
-    /**
-     * Beginnings of widget names (id_base) of sidebar widgets
-     */
-    private static $sidebar_widget_prefixes = [
-        'woocommerce_' => 'woocommerce',
-        'fluentform' => 'fluentform',
-        'learnpress' => 'learnpress',
-        'lp-widget' => 'learnpress',
-        'affwp' => 'affiliatewp',
-        'tribe-' => 'the-events-calendar',
-        'bbp_' => 'bbpress',
-        'rcp_' => 'restrict-content-pro',
-    ];
 
     /**
      * Post types of saved templates. SHYPDR_Runtime has the hooks for when one changes.
@@ -474,7 +112,7 @@ class SHYPDR_Content_Analyzer {
 
     /**
      * Turn collected plugin slugs into a clean list. Plugins with two possible
-     * folder names are listed under both: the maps above know only one.
+     * folder names are listed under both: the list of known plugins may give only one.
      *
      * @param array $plugins Plugin slugs, possibly with duplicates and empty values
      * @return array
@@ -715,7 +353,7 @@ class SHYPDR_Content_Analyzer {
         $keys = [];
         foreach (SHYPDR_Theme_Files::read() as $name => $file) {
             $base = basename($name, '.php');
-            if (preg_match('/^(?:single|archive|taxonomy)-(.+)$/', $base, $matches) && (isset(self::$post_type_map[$matches[1]]) || isset(self::$taxonomy_map[$matches[1]]))) {
+            if (preg_match('/^(?:single|archive|taxonomy)-(.+)$/', $base, $matches) && self::get_plugin_of_type($matches[1]) !== '') {
                 continue; // on pages of a plugin, which is loaded there
             }
             $document = self::read_value($file['values']);
@@ -1264,11 +902,7 @@ class SHYPDR_Content_Analyzer {
         global $wp_registered_widgets;
 
         $plugins = [self::discover_plugin_from_widget($id_base)];
-        foreach (self::$sidebar_widget_prefixes as $prefix => $plugin) {
-            if (stripos($id_base, $prefix) === 0) {
-                $plugins[] = $plugin;
-            }
-        }
+        $plugins[] = SHYPDR_Ecosystems::find_by_prefix('sidebar_widgets', strtolower($id_base));
 
         // The name need not say it, but the file the widget's code is in does.
         $callback = $wp_registered_widgets[$widget_id]['callback'] ?? null;
@@ -1407,7 +1041,7 @@ class SHYPDR_Content_Analyzer {
             }
             // A post type or taxonomy to list, wherever a widget keeps it: posts_post_type,
             // postType, listing_tax
-            $plugin = self::$post_type_map[$value] ?? self::$taxonomy_map[$value] ?? '';
+            $plugin = self::get_plugin_of_type($value);
             if ($plugin !== '' && preg_match('/post_?type|tax/i', $name) && self::is_plugin_active($plugin)) {
                 $found['types'][] = $plugin;
             }
@@ -1497,13 +1131,8 @@ class SHYPDR_Content_Analyzer {
      * @return array Required plugins
      */
     public static function detect_from_post_type($post_type) {
-        $plugins = [];
-
-        if (isset(self::$post_type_map[$post_type])) {
-            $plugins[] = self::$post_type_map[$post_type];
-        }
-
-        return $plugins;
+        $map = SHYPDR_Ecosystems::get_map('post_types');
+        return isset($map[$post_type]) ? [$map[$post_type]] : [];
     }
 
     /**
@@ -1521,14 +1150,15 @@ class SHYPDR_Content_Analyzer {
 
         // Find all shortcodes
         preg_match_all('/\[([a-zA-Z0-9_-]+)/', $content, $matches);
+        $known = SHYPDR_Ecosystems::get_map('shortcodes');
 
         if (!empty($matches[1])) {
             foreach ($matches[1] as $shortcode) {
                 $shortcode_lower = strtolower($shortcode);
 
                 // Strategy 1: Check exact match in known mapping
-                if (isset(self::$shortcode_map[$shortcode_lower]) && self::$shortcode_map[$shortcode_lower] !== null) {
-                    $plugins[] = self::$shortcode_map[$shortcode_lower];
+                if (isset($known[$shortcode_lower])) {
+                    $plugins[] = $known[$shortcode_lower];
                     continue;
                 }
 
@@ -1607,23 +1237,20 @@ class SHYPDR_Content_Analyzer {
      */
     private static function map_widgets_to_plugins(array $widget_types) {
         $plugins = [];
+        $known = SHYPDR_Ecosystems::get_map('widgets');
 
         foreach ($widget_types as $widget_type) {
             $widget_type_lower = strtolower($widget_type);
 
             // Strategy 1: Check exact match in known mapping
-            if (isset(self::$elementor_widget_map[$widget_type_lower])) {
-                $plugins[] = self::$elementor_widget_map[$widget_type_lower];
+            if (isset($known[$widget_type_lower])) {
+                $plugins[] = $known[$widget_type_lower];
                 continue;
             }
 
-            // Strategy 2: Check known beginnings of widget names
-            foreach (self::$elementor_widget_prefixes as $prefix => $plugin) {
-                if (strpos($widget_type_lower . '-', $prefix) === 0) {
-                    $plugins[] = $plugin;
-                    break;
-                }
-            }
+            // Strategy 2: Check known beginnings of widget names. They match without the
+            // dash at their end too.
+            $plugins[] = SHYPDR_Ecosystems::find_by_prefix('widget_prefixes', $widget_type_lower . '-');
 
             // Strategy 3: Intelligent prefix matching against active plugins
             // Extract potential plugin prefix from widget name (e.g., "presto_video" → "presto").
@@ -1634,7 +1261,7 @@ class SHYPDR_Content_Analyzer {
             }
         }
 
-        return array_values(array_unique($plugins));
+        return array_values(array_unique(array_filter($plugins)));
     }
 
     /**
@@ -1732,6 +1359,7 @@ class SHYPDR_Content_Analyzer {
 
         // Find all block comments (format: <!-- wp:namespace/block-name -->)
         preg_match_all('/<!-- wp:([a-zA-Z0-9_-]+)(?:\/[a-zA-Z0-9_-]+)?/', $content, $matches);
+        $known = SHYPDR_Ecosystems::get_map('blocks');
 
         if (!empty($matches[1])) {
             foreach ($matches[1] as $block_namespace) {
@@ -1743,16 +1371,8 @@ class SHYPDR_Content_Analyzer {
                 }
 
                 // Strategy 1: Check known block mapping
-                $found = false;
-                foreach (self::$block_map as $prefix => $plugin) {
-                    if (strpos($block_namespace . '/', $prefix) === 0 || $block_namespace === rtrim($prefix, '/')) {
-                        $plugins[] = $plugin;
-                        $found = true;
-                        break;
-                    }
-                }
-
-                if ($found) {
+                if (isset($known[$block_namespace . '/'])) {
+                    $plugins[] = $known[$block_namespace . '/'];
                     continue;
                 }
 
@@ -1782,258 +1402,12 @@ class SHYPDR_Content_Analyzer {
             return $plugins;
         }
 
-        // Template-specific plugin requirements
-        $template_map = [
-            'woocommerce' => 'woocommerce',
-            'learnpress' => 'learnpress',
-            'jet-theme' => 'jet-theme-core',
-            'elementor' => 'elementor',
-        ];
-
-        foreach ($template_map as $keyword => $plugin) {
+        foreach (SHYPDR_Ecosystems::get_map('page_templates') as $keyword => $plugin) {
             if (stripos($template, $keyword) !== false) {
                 $plugins[] = $plugin;
             }
         }
 
         return $plugins;
-    }
-
-    /**
-     * Analyze URL and return required plugins (for MU-loader)
-     * This method can be called before WordPress is fully loaded
-     *
-     * @param string $request_uri Request URI
-     * @param object $wpdb WordPress database object
-     * @return array Required plugins
-     */
-    public static function detect_from_url_early($request_uri, $wpdb) {
-        $detected = [];
-
-        // Normalize URI
-        $uri = strtok($request_uri, '?');
-        $uri = rtrim($uri, '/');
-
-        // Extract slug from URI
-        $parts = explode('/', trim($uri, '/'));
-        $slug = end($parts);
-
-        // Direct URL pattern matching (enhanced)
-        $url_patterns = [
-            // WooCommerce
-            '#/(shop|products?|cart|checkout|my-account|order-received|order-pay|view-order)(/|$|\?)#i' => [
-                'woocommerce', 'woocommerce-memberships', 'woocommerce-subscriptions',
-                'woocommerce-stripe-gateway', 'woocommerce-gateway-stripe',
-                'jet-woo-builder', 'jet-woo-product-gallery'
-            ],
-
-            // LearnPress
-            '#/(courses?|lessons?|quiz|quizzes|lp-|learn-press|instructor|become-instructor)(/|$|\?)#i' => [
-                'learnpress'
-            ],
-
-            // Membership / Account
-            '#/(members?|account|subscription|register|login|profile|dashboard)(/|$|\?)#i' => [
-                'restrict-content-pro', 'rcp-content-filter-utility'
-            ],
-
-            // Affiliates
-            '#/(affiliate|referral|partner)(/|$|\?)#i' => [
-                'affiliatewp', 'affiliate-wp'
-            ],
-
-            // Forms / Contact
-            '#/(contact|form|apply|submit|booking|appointment|schedule)(/|$|\?)#i' => [
-                'fluentform', 'fluentformpro', 'fluent-forms', 'fluent-forms-pro',
-                'contact-form-7', 'jetformbuilder'
-            ],
-
-            // Blog / News
-            '#/(blog|news|articles?|posts?|category/|tag/|author/)#i' => [
-                'jet-blog', 'jet-smart-filters'
-            ],
-
-            // Events
-            '#/(events?|calendar|tribe-events)(/|$|\?)#i' => [
-                'the-events-calendar'
-            ],
-
-            // Forums
-            '#/(forums?|topics?|community|discussion)(/|$|\?)#i' => [
-                'bbpress'
-            ],
-        ];
-
-        foreach ($url_patterns as $pattern => $plugins) {
-            if (preg_match($pattern, $request_uri)) {
-                $detected = array_merge($detected, $plugins);
-            }
-        }
-
-        // Search pages
-        if (strpos($request_uri, '?s=') !== false || strpos($request_uri, '/search/') !== false) {
-            $detected[] = 'jet-search';
-            $detected[] = 'jet-smart-filters';
-        }
-
-        // Query parameter based detection
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only detection, no actions performed
-        if (isset($_GET['post_type'])) {
-            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only detection, no actions performed
-            $post_type = sanitize_key($_GET['post_type']);
-            if (isset(self::$post_type_map[$post_type])) {
-                $detected[] = self::$post_type_map[$post_type];
-            }
-        }
-
-        // Try to detect from cached page requirements
-        if (!empty($slug) && $wpdb) {
-            $cached = self::get_cached_page_requirements($slug, $wpdb);
-            if (!empty($cached)) {
-                $detected = array_merge($detected, $cached);
-            }
-        }
-
-        return array_unique($detected);
-    }
-
-    /**
-     * Get cached page requirements from database
-     *
-     * @param string $slug Page/post slug
-     * @param object $wpdb Database object
-     * @return array Required plugins
-     */
-    private static function get_cached_page_requirements($slug, $wpdb) {
-        // Query for cached requirements by slug
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Early detection before WP fully loaded, called from MU-loader
-        $result = $wpdb->get_var($wpdb->prepare(
-            "SELECT pm.meta_value
-             FROM {$wpdb->postmeta} pm
-             INNER JOIN {$wpdb->posts} p ON pm.post_id = p.ID
-             WHERE p.post_name = %s
-             AND pm.meta_key = '_shypdr_required_plugins'
-             AND p.post_status = 'publish'
-             LIMIT 1",
-            $slug
-        ));
-
-        if ($result) {
-            $required = maybe_unserialize($result);
-            if (is_array($required)) {
-                return $required;
-            }
-        }
-
-        return [];
-    }
-
-    /**
-     * Cache page requirements after analysis
-     *
-     * @param int $post_id Post ID
-     * @return bool Success
-     */
-    public static function cache_page_requirements($post_id) {
-        $required = self::analyze_post($post_id);
-
-        if (!empty($required)) {
-            update_post_meta($post_id, '_shypdr_required_plugins', $required);
-            update_post_meta($post_id, '_shypdr_analyzed_at', current_time('timestamp'));
-            return true;
-        }
-
-        return false;
-    }
-
-    /**
-     * Build URL to plugins map for common pages
-     *
-     * @return array URL slug => plugins mapping
-     */
-    public static function build_url_requirements_map() {
-        global $wpdb;
-
-        $map = [];
-
-        // Get all published posts/pages with cached requirements
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Bulk operation building URL map, direct query more efficient than multiple WP_Query calls
-        $results = $wpdb->get_results(
-            "SELECT p.post_name, pm.meta_value
-             FROM {$wpdb->postmeta} pm
-             INNER JOIN {$wpdb->posts} p ON pm.post_id = p.ID
-             WHERE pm.meta_key = '_shypdr_required_plugins'
-             AND p.post_status = 'publish'
-             AND p.post_name != ''",
-            ARRAY_A
-        );
-
-        foreach ($results as $row) {
-            $plugins = maybe_unserialize($row['meta_value']);
-            if (is_array($plugins) && !empty($plugins)) {
-                $map[$row['post_name']] = $plugins;
-            }
-        }
-
-        return $map;
-    }
-
-    /**
-     * Get all detectable plugins from content (for debugging/display)
-     *
-     * @param int $post_id Post ID
-     * @return array Detection results with sources
-     */
-    public static function get_detailed_analysis($post_id) {
-        $post = get_post($post_id);
-        if (!$post) {
-            return [];
-        }
-
-        return [
-            'post_type' => [
-                'type' => $post->post_type,
-                'plugins' => self::detect_from_post_type($post->post_type)
-            ],
-            'shortcodes' => [
-                'found' => self::find_shortcodes_in_content($post->post_content),
-                'plugins' => self::detect_shortcodes($post->post_content)
-            ],
-            'elementor_widgets' => [
-                'found' => array_keys(self::read_elementor_data($post_id)['widgets']),
-                'plugins' => self::detect_elementor_widgets($post_id)
-            ],
-            'gutenberg_blocks' => [
-                'found' => self::find_blocks_in_content($post->post_content),
-                'plugins' => self::detect_gutenberg_blocks($post->post_content)
-            ],
-            'template' => [
-                'name' => get_page_template_slug($post_id),
-                'plugins' => self::detect_from_template($post_id)
-            ],
-            'combined' => self::analyze_post($post_id)
-        ];
-    }
-
-    /**
-     * Find all shortcodes in content
-     *
-     * @param string $content Post content
-     * @return array Shortcode names found
-     */
-    private static function find_shortcodes_in_content($content) {
-        preg_match_all('/\[([a-zA-Z0-9_-]+)/', $content, $matches);
-        return array_unique($matches[1] ?? []);
-    }
-
-    /**
-     * Find all blocks in content
-     *
-     * @param string $content Post content
-     * @return array Block names found
-     */
-    private static function find_blocks_in_content($content) {
-        preg_match_all('/<!-- wp:([a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+)/', $content, $matches);
-        return array_unique($matches[1] ?? []);
     }
 }

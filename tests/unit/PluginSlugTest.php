@@ -8,7 +8,7 @@ final class PluginSlugTest extends UnitTestCase {
         $GLOBALS['IS_ADMIN'] = true; // the loader steps aside and only defines its class
         require_once SHYPDR_TESTS_PLUGIN_ROOT . '/mu-loader/shypdr-mu-loader.php';
         $rule = new ReflectionMethod('SHYPDR_Early_Filter', 'get_plugin_slug');
-        foreach (['woocommerce/woocommerce.php' => 'woocommerce', 'seo-plugin/seo.php' => 'seo-plugin', 'hello.php' => 'hello.php', 'a/b/c.php' => 'a', 'UPPER/x.php' => 'UPPER', '123/x.php' => '123', '' => ''] as $path => $slug) {
+        foreach (['woocommerce/woocommerce.php' => 'woocommerce', 'seo-plugin/seo.php' => 'seo-plugin', 'hello.php' => 'hello.php', 'a/b/c.php' => 'a', 'UPPER/x.php' => 'UPPER', '123/x.php' => '123', 'jet_menu/jet-menu.php' => 'jet_menu', 'no-extension' => 'no-extension', '/x.php' => '', 'a/' => 'a', '' => ''] as $path => $slug) {
             $this->assertSame($slug, SHYPDR_Active_Plugins::get_slug($path), $path);
             $this->assertSame($slug, $rule->invoke(null, $path), $path);
         }

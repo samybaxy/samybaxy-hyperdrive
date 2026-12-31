@@ -1,4 +1,4 @@
-# Turbo Charge - Distribution Ignore
+# Samybaxy's Hyperdrive - Distribution Ignore
 # Files/folders to exclude from WordPress.org SVN/ZIP distribution
 
 # GitHub-specific files (not needed in WordPress.org distribution)
@@ -12,6 +12,12 @@ DONATE.md
 # Documentation (local development only)
 DOCUMENTATION.md
 MENU-CART-DEBUG-PLAN.md
+PERFORMANCE-AUDIT-2026.md
+PRODUCTION-AUDIT.md
+instructions.md
+
+# Stray file of a host's local copy
+mu-plugin.php
 
 # Development files
 .editorconfig

@@ -116,6 +116,5 @@ final class SaveHooksTest extends UnitTestCase {
         $this->boot();
         $this->save(mkpost(1, 'page', 'offers', 'x'));
         $this->assertSame(0, calls('delete_post_meta'));
-        $this->assertFalse(method_exists('SHYPDR_Detection_Cache', 'clear_post_cache'));
     }
 }

@@ -1,12 +1,9 @@
 <?php
 /**
- * High-Performance Requirements Cache for Samybaxy's Hyperdrive
+ * Index of the plugins that each page needs
  *
- * This class maintains a pre-computed lookup table for plugin requirements.
- * All analysis happens on post save, so runtime lookups are O(1).
- *
- * The lookup table is stored as a single serialized option for fast retrieval.
- * The MU-loader does ONE database query and ONE hash lookup per request.
+ * Posts are analysed when they are saved and in a full rebuild, never when they are
+ * visited. The MU-loader gets the index as a part of its payload, see SHYPDR_Mu_Payload.
  *
  * @package SamybaxyHyperdrive
  */
@@ -132,26 +129,12 @@ class SHYPDR_Requirements_Cache {
     }
 
     /**
-     * Option name for post type requirements
-     */
-    const POST_TYPE_OPTION = 'shypdr_post_type_requirements';
-
-    /**
      * Get the full lookup table (for MU-loader to fetch once per request)
      *
      * @return array URL slug => plugins mapping
      */
     public static function get_lookup_table() {
         return get_option(self::LOOKUP_TABLE_OPTION, []);
-    }
-
-    /**
-     * Get post type requirements
-     *
-     * @return array Post type => plugins mapping
-     */
-    public static function get_post_type_requirements() {
-        return get_option(self::POST_TYPE_OPTION, self::get_default_post_type_requirements());
     }
 
     /**
@@ -868,47 +851,23 @@ class SHYPDR_Requirements_Cache {
     }
 
     /**
-     * Get default post type to plugin requirements
-     *
-     * @return array Post type => plugins mapping
+     * Delete what is stored with posts: the marker of the last analysis, and what
+     * versions up to 6.1.10 kept there.
      */
-    public static function get_default_post_type_requirements() {
-        return [
-            'product' => ['woocommerce', 'jet-woo-builder', 'jet-woo-product-gallery'],
-            'product_cat' => ['woocommerce'],
-            'product_tag' => ['woocommerce'],
-            'lp_course' => ['learnpress'],
-            'lp_lesson' => ['learnpress'],
-            'lp_quiz' => ['learnpress'],
-            'jet-popup' => ['jet-popup', 'jet-engine'],
-            'jet-menu' => ['jet-menu', 'jet-engine'],
-            'jet-smart-filters' => ['jet-smart-filters', 'jet-engine'],
-            'tribe_events' => ['the-events-calendar'],
-            'forum' => ['bbpress'],
-            'topic' => ['bbpress'],
-        ];
-    }
+    public static function delete_post_meta() {
+        global $wpdb;
 
-    /**
-     * Get requirements for a specific post type
-     *
-     * @param string $post_type Post type slug
-     * @return array Required plugins
-     */
-    public static function get_for_post_type($post_type) {
-        $requirements = self::get_post_type_requirements();
-        return $requirements[$post_type] ?? [];
-    }
-
-    /**
-     * Get requirements for a URL (fast O(1) lookup)
-     *
-     * @param string $url_slug URL slug to lookup
-     * @return array Required plugins
-     */
-    public static function get_for_slug($url_slug) {
-        $table = self::get_lookup_table();
-        return $table[$url_slug] ?? [];
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Bulk deletion, more efficient than looping delete_post_meta()
+        $wpdb->query(
+            "DELETE FROM {$wpdb->postmeta}
+             WHERE meta_key IN (
+                '_shypdr_required_plugins',
+                '_shypdr_cache_time',
+                '_shypdr_analyzed_at',
+                '_shypdr_analyzed_modified',
+                '_shypdr_analyzed_hash'
+             )"
+        );
     }
 
     /**

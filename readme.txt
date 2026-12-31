@@ -9,59 +9,52 @@ Requires PHP: 8.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Load only essential plugins per page for 65-75% faster WordPress sites through intelligent filtering.
+Leaves out large plugins such as WooCommerce or LearnPress on the pages that do not need them.
 
 == Description ==
 
-**Status:** Production Ready
 **Current Version:** 6.1.11
 
-Samybaxy's Hyperdrive makes WordPress sites **65-75% faster** by intelligently loading only the plugins needed for each page.
+WordPress loads every active plugin on every page. A blog post loads the shop, the courses and the forms too, even if it shows none of them.
 
-Instead of loading 120 plugins for every page, we load only 12-45 plugins for the current page - automatically, without breaking anything.
+Samybaxy's Hyperdrive works out which plugins a page needs and leaves out the large ones that it does not. How much this saves depends on your site: on the number of large plugins, and on how many pages can do without them. The debug widget and the Performance Insights page show it for your own pages.
 
 = Key Features =
 
-* **85-90% plugin reduction** on most pages
-* **65-75% faster page loads** without caching
-* **Zero configuration needed** - works automatically
-* **Zero broken functionality** - intelligent dependency detection
-* **Automatic dependency resolution** - understands plugin ecosystems
+* **Fewer plugins per page** - large plugins and their add-ons load only where they are needed
+* **Little to set up** - switch filtering on; every plugin can be set to "Never restrict"
+* **Automatic dependency resolution** - plugins that need each other load together
 * **Pre-computed page index** - what each page needs is worked out when it is saved, not when it is visited
-* **Admin-only debug widget** - real-time performance monitoring
+* **When unsure, load** - every plugin loads when the filter cannot tell what a request needs
+* **Admin-only debug widget** - shows which plugins were loaded and left out
 
 = How It Works =
 
-Traditional WordPress loads ALL plugins on EVERY page:
-* Shop page loads: WooCommerce, LearnPress, Forms, Analytics, SEO... (120 plugins)
-* Blog page loads: WooCommerce, LearnPress, Forms, Analytics, SEO... (120 plugins)
-* Result: Slow sites (3-8 seconds TTFB)
+1. When a page is saved, Hyperdrive looks for shortcodes, blocks and widgets in it and stores which plugins they belong to.
+2. A small file in the mu-plugins folder runs before the other plugins. It looks up the requested page and leaves out the plugins that are not needed.
+3. Everything that is not on the list of plugins that can be left out loads as usual.
 
-**Samybaxy's Hyperdrive intelligently filters plugins:**
-* Shop page loads: WooCommerce + dependencies only (35 plugins)
-* Blog page loads: Blog plugins + dependencies only (18 plugins)
-* Result: **65-75% faster!**
-
-= Intelligent Detection System =
+= Detection =
 
 The plugin automatically detects which plugins are needed via:
 
-1. **URL-based detection** - Recognizes WooCommerce, courses, membership, blog pages
-2. **Content analysis** - Scans post content for shortcodes and page builder widgets
+1. **URL-based detection** - Recognizes the addresses of shop, course, membership, affiliate, forum, event and form pages
+2. **Content analysis** - Scans post content for shortcodes, blocks and Elementor widgets
 3. **Dependency resolution** - Automatically loads all required plugin dependencies
 4. **Site-wide content** - Headers, footers, popups, widgets, menus and theme files that can appear on any page
 5. **Request signals** - Add-to-cart, download and referral links, and visitors with items in their cart
 6. **Smart defaults** - Only large, known plugins and their add-ons can be left out; everything else always loads
 
-= Supported Plugin Ecosystems =
+= Plugins That Can Be Left Out =
 
-* **JetEngine** - jet-engine, jet-menu, jet-blocks, jet-elements, jet-tabs, jet-popup, jet-woo-builder, and 10+ modules
-* **WooCommerce** - woocommerce, memberships, subscriptions, product bundles, smart coupons
-* **Elementor** - elementor, elementor-pro, the-plus-addons, thim-elementor-kit
-* **Content Restriction** - restrict-content-pro, rcp-content-filter-utility
-* **Automation** - uncanny-automator, fluent-crm
-* **Forms** - fluentform, fluentformpro, jetformbuilder
-* **Other** - LearnPress, Affiliate WP, EmbedPress, Presto Player, and many more
+* **WooCommerce** and the add-ons that need it
+* **LearnPress** and its add-ons
+* **Forms** - Fluent Forms, JetFormBuilder, Contact Form 7
+* **Memberships** - Restrict Content Pro
+* **Affiliates** - AffiliateWP
+* **Forums and events** - bbPress, The Events Calendar
+
+Page builders and all other plugins always load.
 
 = Safety Features =
 
@@ -76,160 +69,31 @@ The plugin automatically detects which plugins are needed via:
 * **Security:** Plugin info hidden from frontend users and visitors
 * **Clean:** Nothing is logged unless you turn on Runtime Logging
 
-= Performance Optimization =
+= What the Filter Itself Costs =
 
-* **Expected reduction:** 85-90% fewer plugins loading on most pages
-* **Speed improvement:** 65-75% faster page loads
-* **Memory savings:** 40-60% less memory usage
-* **Filter overhead:** well below 1 ms per request with OPcache
-* **Server cost reduction:** 60-70% for same traffic
+With an invented site of 500 posts and 60 plugins (`tests/tools/payload-bench.php` in the GitHub repository, PHP 8.2, one development computer):
 
-= What's New in v6.1.1 =
-
-🚀 **Consolidated production-validated patch release** — battle-tested on a 154-plugin WooCommerce / membership / LMS site (see PERFORMANCE-AUDIT-2026.md). Folds in every internal iteration since 6.1.0 into one stable release.
-
-**⚡ MU-loader overhead removed (Phase 1):**
-
-* **5 → 1 DB query in the MU-loader.** The five separate `$wpdb->get_var()` calls per cache-miss request are collapsed into a single autoloaded `shypdr_mu_payload` option that piggybacks on the alloptions cache.
-* **~110 KB less PHP parsed per frontend request.** Admin-only classes (`SHYPDR_Plugin_Scanner`, `SHYPDR_Dependency_Detector`, `SHYPDR_Content_Analyzer`) now load lazily via an autoloader instead of being `require_once`'d on every request.
-* **Frontend transient log writes removed.** The 10%-sampled `set_transient()` call on `wp_loaded` was writing to `wp_options` on real visitor traffic. Logging is now opt-in (`Runtime Logging` setting, default OFF) and writes to a rotated file under `uploads/shypdr-logs/`.
-* **save_post analysis debounced.** Re-analysis is skipped for revisions, autosaves, non-public post types, unchanged `post_modified`, and within 60 s of the last analysis — kills the thrash on ACF / meta-only saves.
-* **Lookup table capped + LRU-evicted.** `shypdr_url_requirements` is now bounded at 1500 entries (~500 posts) so the serialized blob stays within a healthy autoload budget.
-* **Cache-plugin coexistence.** The MU-loader now detects WP Rocket / LiteSpeed / WP Super Cache / NitroPack / ShortPixel preloaders and bows out, so cached HTML reflects the full plugin set instead of diverging from real-visitor pages.
-
-**🎯 NitroPack-complementary frontend optimizations (Phase 2):**
-
-* **Plugin-aware preconnect hints.** Hyperdrive already knows which plugins actually loaded for the current page — so it can preconnect to `js.stripe.com` only on checkout, `player.vimeo.com` only when Presto Player is active for the page, etc. Generic cache-plugin hints add the same origins to every page; this one is selective.
-* **Pre-cache hardening.** WordPress Heartbeat slowed to 60 s on the frontend, emoji detection script removed. NitroPack snapshots the resulting lighter HTML once and serves it forever from cache.
-* **Page-cache purge on config change.** Toggling `shypdr_enabled` or rebuilding the restrictable set now automatically purges NitroPack, WP Rocket, LiteSpeed, WP Super Cache, W3 Total Cache, Cache Enabler, and SiteGround Optimizer (whichever is installed).
-* All Phase 2 features sit behind a single **Frontend Optimizations** toggle (default OFF on upgrade) so existing sites only opt in deliberately.
-
-**📊 Performance Insights tab (Phase 3):**
-
-* **Overall stats card.** Total samples in window, median plugin reduction, median PHP wall time (request start → wp_loaded — a directional TTFB proxy), median plugins loaded vs total.
-* **Per URL pattern breakdown.** Logged URLs collapse to patterns (`/shop/product/abc` + `/shop/product/def` → `/shop/product/*`) so similar pages roll up together.
-* **"Filtering isn't helping" callout.** Surfaces URL patterns where median reduction is 0% across 3+ samples — clear signal the filtering overhead on those pages may exceed the savings.
-* **elapsed_ms** captured per log entry via `REQUEST_TIME_FLOAT` (microsecond-cheap, no extra I/O).
-* Settings → Hyperdrive → **Performance Insights** card. Requires Runtime Logging enabled.
-
-**🛡️ Deactivation safety:**
-
-* **Deactivation removes the MU-loader file** automatically (WordPress always loads MU-plugins regardless of activation state — leaving the loader installed meant a "deactivated" Hyperdrive could still influence requests).
-* **`shypdr_mu_payload` is dropped on deactivation** so even if the mu-plugins directory is read-only and the file deletion fails, the MU-loader has nothing to act on.
-* **Safety net in the MU-loader itself.** If the file somehow survives, the MU-loader checks `active_plugins` / `active_sitewide_plugins` and bails unless the main plugin is currently active. Free check — rides the autoloaded alloptions cache.
-* User preferences (Enable Plugin Filtering, Essential Plugins, etc.) are preserved across deactivation cycles — only removed on uninstall.
-
-= What's New in v6.0.2 =
-
-🔗 **WordPress 6.5+ Plugin Dependencies Integration**
-
-Full integration with WordPress core's plugin dependency system:
-
-* **WP_Plugin_Dependencies API** - Native support for WordPress 6.5+ dependency tracking
-* **Requires Plugins Header** - Automatic parsing of the official plugin dependency header
-* **Circular Dependency Detection** - Prevents infinite loops using DFS algorithm (O(V+E) complexity)
-* **5-Layer Detection** - WP Core → Header → Code Analysis → Pattern Matching → Known Ecosystems
-* **wp_plugin_dependencies_slug Filter** - Support for premium/free plugin slug swapping
-
-**Technical Improvements:**
-* Database-backed dependency map for MU-loader
-* Automatic map rebuild on plugin activation/deactivation
-* Version upgrade detection with automatic updates
-* Extended pattern detection for more plugins
-
-= What's New in v6.0.1 =
-
-🛒 **Checkout & Payment Gateway Fixes**
-
-Fixed critical issue where payment gateways weren't loading on checkout pages:
-
-* **Dynamic Gateway Detection** - Automatically detects and loads Stripe, PayPal, and other payment plugins on checkout/cart pages
-* **Streamlined Checkout** - Optimized plugin loading for better checkout performance
-* **Smart Membership Loading** - Membership plugins now only load on checkout for logged-in users
-
-= What's New in v6.0 =
-
-🚀 **Official Rebrand & WordPress.org Submission**
-
-Complete plugin rebrand from "Turbo Charge" to "Samybaxy's Hyperdrive":
-
-* **New Identity** - Fresh branding with distinctive SHYPDR prefix
-* **WordPress.org Compliant** - Meets all plugin directory requirements
-* **Clean Codebase** - Extracted CSS, improved structure, proper escaping
-* **MU-Loader Update** - Renamed to shypdr-mu-loader.php for consistency
-
-⚠️ **Note:** Fresh installation required - settings from previous versions will not migrate.
-
-= What's New in v5.1 =
-
-**Heuristic Dependency Detection System** - Zero Manual Maintenance!
-
-The plugin now automatically detects plugin dependencies using 4 intelligent methods:
-
-1. **WordPress 6.5+ Headers** - Reads official "Requires Plugins" header
-2. **Code Analysis** - Scans for class_exists(), defined(), hook patterns
-3. **Pattern Matching** - Recognizes naming conventions (jet-*, woocommerce-*, elementor-*)
-4. **Known Ecosystems** - Validates with curated plugin relationships
-
-**Benefits:**
-* Zero manual maintenance - dependencies auto-detected
-* Works with custom/proprietary plugins automatically
-* Auto-rebuilds on plugin activation/deactivation
-* Database storage for fast retrieval
-
-= What's New in v5.0 =
-
-**Intelligent Plugin Scanner** - Heuristic Analysis System
-
-Automatically analyzes all plugins and scores them 0-100 based on:
-* Known patterns (page builders, theme cores)
-* Keywords in name/description
-* Hook registrations (wp_head, wp_footer, etc.)
-* Asset enqueuing (global CSS/JS)
-* Custom post type registration
-
-**Detection Result Caching** - 60-75% Faster Filtering
-
-Dual-layer caching system:
-* **Requirements Cache** - Pre-computed URL to plugins mapping
-* **Detection Cache** - Runtime caching with object cache support
-* **Performance:** 0.3-0.8ms cached (vs 1.2-2.1ms uncached)
+* The data that is read on every request is about 25 KB, decoded in about 0.05 ms.
+* The MU-loader takes about 1.1 ms per request without OPcache.
 
 = Admin Interface =
 
 Settings page at **Settings > Samybaxy's Hyperdrive** with:
 * Enable/disable plugin filtering checkbox
 * Enable/disable debug widget checkbox
-* Essential Plugins tab: which plugins can be left out, why, and a "Never restrict" switch for each
+* Essential Plugins page: which plugins can be left out, why, and a "Never restrict" switch for each
 * List of the plugins that load on every page, and what uses them
 * Dependency map viewer with statistics
-* Performance logs showing recent page loads (with Runtime Logging on)
+* Recent log entries and Performance Insights (with Runtime Logging on)
 * Buttons to rebuild or clear the stored data
-* Stats: plugins loaded, plugins filtered, reduction percentage
 
 = Debug Widget =
 
 Floating widget that appears on frontend when enabled:
 * **Admin only** - Only visible to logged-in administrators
 * Frontend users and incognito visitors cannot see it (security)
-* Shows total plugins available
-* Shows plugins loaded this page
-* Shows plugins filtered out
-* Shows reduction percentage
-* Lists the loaded and the filtered out plugins
-* Fully interactive with expand/collapse
-* Responsive design (works on mobile)
-
-= Performance Statistics =
-
-Typical performance improvements:
-
-| Page Type | Before | After | Improvement |
-|-----------|--------|-------|-------------|
-| Homepage | 3.5s TTFB | 1.2s TTFB | 65% faster |
-| Shop Page | 4.2s TTFB | 1.4s TTFB | 67% faster |
-| Blog Page | 2.8s TTFB | 0.8s TTFB | 71% faster |
-| Course Page | 5.1s TTFB | 1.9s TTFB | 63% faster |
+* Shows how many plugins are active, loaded and left out, and lists them
+* Opens with a click
 
 == Installation ==
 
@@ -242,7 +106,7 @@ Typical performance improvements:
 5. Check "Enable Plugin Filtering"
 6. Save changes
 
-That's it! The plugin works automatically with zero configuration.
+Then check your important pages, checkout above all.
 
 = MU-Loader =
 
@@ -263,19 +127,19 @@ If the folder is not writable, Settings > Samybaxy's Hyperdrive says so. Click "
 
 = Does it work with WooCommerce? =
 
-Yes! WooCommerce + all 15+ extensions are fully supported with automatic dependency detection.
+Yes. It loads on shop, cart, checkout and account pages, on pages that contain its shortcodes, blocks or widgets, for its request addresses, and for visitors with items in their cart. The add-ons that need it load together with it.
 
 = Does it work with JetEngine? =
 
-Yes! JetEngine + all 18+ add-ons are fully supported.
+Yes. JetEngine always loads. JetFormBuilder and JetWooBuilder can be left out of pages that do not use them.
 
 = Does it work with Elementor? =
 
-Yes! Elementor + Pro + all add-ons are fully supported.
+Yes. Elementor always loads. Its pages, templates and popups are searched for widgets of the plugins that can be left out.
 
 = What if plugins break? =
 
-If a page misses something, set the plugin it belongs to to "Never restrict" on the Essential Plugins tab. You can also turn filtering off in Settings > Samybaxy's Hyperdrive.
+If a page misses something, set the plugin it belongs to to "Never restrict" on the Essential Plugins page. You can also turn filtering off in Settings > Samybaxy's Hyperdrive.
 
 If you cannot reach wp-admin, add this line to `wp-config.php`. Every plugin then loads on every page:
 
@@ -283,7 +147,7 @@ If you cannot reach wp-admin, add this line to `wp-config.php`. Every plugin the
 
 = Does it require configuration? =
 
-No! Works automatically with zero configuration. The intelligent scanner and dependency detector handle everything.
+Only switching filtering on. What each page needs is found automatically, and the Essential Plugins page lets you keep any plugin loaded everywhere.
 
 = What about WordPress admin? =
 
@@ -295,11 +159,11 @@ Yes, go to Settings > Samybaxy's Hyperdrive and uncheck "Enable Plugin Filtering
 
 = Does it work with caching plugins? =
 
-Yes! Works great together with WP Rocket, LiteSpeed Cache, and other caching plugins.
+Yes. Pages that come from a page cache do not run WordPress, so filtering helps with the requests that the cache does not answer. When a caching plugin fills its cache, all plugins are loaded.
 
 = Will it improve my Google ranking? =
 
-Yes! Faster pages rank better in Google. Core Web Vitals improvements directly impact SEO.
+We cannot promise that. Page speed is one of many things search engines look at, and how much faster your pages become depends on your site.
 
 = Is it safe? =
 
@@ -311,17 +175,17 @@ The data read on every request is one option. In our benchmark with 500 indexed 
 
 = How fast is the filter? =
 
-About 0.2 ms per request in the same benchmark with OPcache, and about 1.2 ms without. The result depends on your server and the number of plugins.
+About 1.1 ms per request in the same benchmark without OPcache. The result depends on your server and the number of plugins.
 
 = Can I customize which plugins are essential? =
 
-Yes! Go to Settings > Samybaxy's Hyperdrive > Essential Plugins tab to customize via the admin UI.
+Yes! Go to Settings > Samybaxy's Hyperdrive > Essential Plugins and tick "Never restrict".
 
 = How do I debug if something breaks? =
 
 1. Go to Settings > Samybaxy's Hyperdrive
-2. Turn on "Runtime Logging" and browse the site; "Recent Performance Logs" then shows which plugins were loaded
-3. Enable "Debug Widget" to see real-time stats on frontend (admin only)
+2. Turn on "Runtime Logging" and browse the site; "Recent Log Entries" then shows which plugins were loaded
+3. Enable "Debug Widget" to see the same for the page you are on (admin only)
 4. Temporarily disable filtering to verify it's the cause
 
 = Does it work with multisite? =
@@ -350,7 +214,7 @@ Yes, if it needs more memory than PHP is allowed to use. After two failed attemp
 == Screenshots ==
 
 1. The main settings page with options to Manage Essential Plugins, Plugin Dependencies, and rebuild cache.
-2. The settings subpage where you can manage your essential plugin list or scan all plugins for heuristics.
+2. The settings subpage where you can manage your essential plugin list and see why each plugin can be left out.
 3. The settings subpage where you can manage and map plugin dependencies.
 4. The frontPage with Debug bar displaying plugin filteration data.
 5. GTMetrix score for Dev environment without optimizations for over 124 plugins.
@@ -634,58 +498,17 @@ Fixes WooCommerce payment gateway callbacks (wc-api) being missed on some sites.
 
 = Performance =
 
-* **Time Complexity:** O(1) detection with cached lookups, O(m) filtering where m = active plugins
-* **Space Complexity:** ~110KB memory overhead (includes caching)
-* **Filter Speed:** 0.3-0.8ms cached, 1.2-2.1ms uncached
-* **Plugin Reduction:** 85-90% on most pages
-* **Speed Improvement:** 65-75% faster page loads
+* The MU-loader reads one autoloaded option. Finding a page in the index is one array lookup; the plugin list is gone through once.
+* Pages are analysed when they are saved and in a daily rebuild, not when they are visited.
 
 = Architecture =
 
-* **Heuristic Dependency Detector** - Auto-detects plugin dependencies
-* **Intelligent Plugin Scanner** - Analyzes and scores all plugins
-* **Dual-Layer Caching** - Requirements cache + detection cache
-* **Content Analyzer** - Intelligent content scanning with caching
-* **Detection System** - URL, content, user role, and default detection
-* **Resolver Algorithm** - Queue-based recursive dependency resolution
-* **Safety Layer** - Backend detection, validation, and fallbacks
-
-= Database Options =
-
-All options use `shypdr_` prefix:
-* `shypdr_enabled` - Enable/disable plugin filtering
-* `shypdr_debug_enabled` - Enable/disable debug widget
-* `shypdr_essential_plugins` - User-customized essential plugins
-* `shypdr_dependency_map` - Auto-detected plugin dependencies
-* `shypdr_plugin_analysis` - Cached scanner results
-* `shypdr_url_requirements` - Pre-computed URL lookups
-* `shypdr_logs` (transient) - Performance logs
-
-= WordPress Hooks =
-
-* `plugins_loaded` - Initialize core components
-* `admin_menu` - Register settings page
-* `admin_init` - Register settings fields
-* `option_active_plugins` - Filter plugin list before WordPress loads them
-* `wp_enqueue_scripts` - Load debug widget CSS/JS
-* `wp_footer` - Render debug widget HTML
-* `save_post` - Update requirements cache
-* `activated_plugin` - Rebuild dependency map
-* `deactivated_plugin` - Rebuild dependency map
-
-= Filter Hooks for Developers =
-
-* `shypdr_essential_plugins` - Override essential plugins
-* `shypdr_dependency_map` - Override dependency map
-* `shypdr_url_detected_plugins` - Customize URL detection
-* `shypdr_content_detected_plugins` - Customize content detection
-
-= Support =
-
-For support and documentation:
-* GitHub: https://github.com/samybaxy/samybaxy-hyperdrive
-* Settings > Samybaxy's Hyperdrive - View performance logs
-* Enable debug widget for real-time monitoring
+* **MU-loader** - decides before WordPress loads plugins
+* **Payload** - the one option the MU-loader works with
+* **Index** - which plugins each page needs
+* **Content analyzer** - content, templates, widgets, menus and theme files
+* **Plugin scanner** - which plugins can be left out
+* **Dependency detector** - which plugins load together
 
 == Credits ==
 

@@ -134,10 +134,10 @@ final class MuLoaderInstallTest extends UnitTestCase {
     public function test_settings_page_does_not_claim_filtering_on_multisite() {
         $this->boot();
         shypdr_install_mu_loader();
-        $this->assertStringContainsString('Real Filtering Enabled', $this->settingsPage());
+        $this->assertStringContainsString('MU-Loader Active', $this->settingsPage());
         $GLOBALS['MULTISITE'] = true;
         $html = $this->settingsPage();
-        $this->assertStringNotContainsString('Real Filtering Enabled', $html);
+        $this->assertStringNotContainsString('MU-Loader Active', $html);
         $this->assertStringContainsString('SHYPDR_MULTISITE', $html);
     }
 
@@ -148,7 +148,7 @@ final class MuLoaderInstallTest extends UnitTestCase {
         $this->boot();
         shypdr_install_mu_loader();
         $html = $this->settingsPage();
-        $this->assertStringNotContainsString('Real Filtering Enabled', $html);
+        $this->assertStringNotContainsString('MU-Loader Active', $html);
         $this->assertStringContainsString('SHYPDR_DISABLE is set', $html);
     }
 

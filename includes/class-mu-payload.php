@@ -299,8 +299,9 @@ class SHYPDR_Mu_Payload {
             foreach (array_keys(array_intersect(str_split($slug), ['-', '_'])) as $position) {
                 self::$addons[substr($slug, 0, $position)][] = $slug;
             }
-            if (strpos($slug, 'woo-') === 0 || strpos($slug, 'wc-') === 0 || strpos($slug, 'jet-woo') === 0) {
-                self::$addons['woocommerce'][] = $slug;
+            $parent = SHYPDR_Ecosystems::find_by_prefix('slug_prefixes', $slug);
+            if ($parent !== '') {
+                self::$addons[$parent][] = $slug;
             }
         }
     }

@@ -24,7 +24,7 @@ final class SmallCostsTest extends UnitTestCase {
         ob_start();
         do_action('wp_footer');
         $this->assertStringContainsString('shypdr-debug-widget', ob_get_clean());
-        $this->assertSame(['class-runtime'], self::loadedClasses());
+        $this->assertSame(['class-runtime', 'debug-widget'], self::loadedClasses());
         $this->assertSame([], hooked('admin_menu'));
     }
 
@@ -33,7 +33,7 @@ final class SmallCostsTest extends UnitTestCase {
     public function test_p06_admin_pages_are_registered_in_wp_admin() {
         $this->boot([], true);
         $this->assertContains('register_admin_menu', hooked('admin_menu'));
-        $this->assertContains('handle_clear_logs_request', hooked('admin_init'));
+        $this->assertContains('handle_request', hooked('admin_init'));
     }
 
     public function test_p08_old_analysis_is_no_longer_autoloaded_and_goes_once_it_has_served() {
@@ -45,6 +45,20 @@ final class SmallCostsTest extends UnitTestCase {
         $this->assertFalse($GLOBALS['OPT_AUTOLOAD']['shypdr_plugin_analysis']);
         SHYPDR_Plugin_Scanner::save_essential_plugins([], []);
         $this->assertArrayNotHasKey('shypdr_plugin_analysis', $GLOBALS['OPT']);
+    }
+
+    public function test_c10_upgrade_removes_what_nothing_reads_and_keeps_settings() {
+        $this->boot();
+        $old = ['shypdr_scan_completed', 'shypdr_post_type_requirements', 'shypdr_frontend_optimizations'];
+        $settings = ['shypdr_enabled' => 1, 'shypdr_essential_plugins' => ['a'], 'shypdr_manual_restrictable' => ['b'], 'shypdr_manual_unrestricted' => ['c']];
+        $GLOBALS['OPT'] = array_fill_keys($old, 1) + $settings + ['shypdr_version' => '6.1.9'] + $GLOBALS['OPT'];
+        set_transient('shypdr_logs', [1]);
+        shypdr_check_version_upgrade();
+        $this->assertSame([], array_intersect($old, array_keys($GLOBALS['OPT'])));
+        $this->assertFalse(get_transient('shypdr_logs'));
+        foreach ($settings as $option => $value) {
+            $this->assertSame($value, $GLOBALS['OPT'][$option], $option);
+        }
     }
 
     public function test_p11_unchanged_plugin_files_are_not_searched_again() {
@@ -88,7 +102,7 @@ final class SmallCostsTest extends UnitTestCase {
         $this->assertSame(['woocommerce'], $this->written()['slugs']);
         $_POST = ['shypdr_clear_caches_nonce' => 'nonce'];
         try {
-            (new SHYPDR_Main())->clear_all_rebuild_caches();
+            SHYPDR_Admin_Actions::clear_all_rebuild_caches();
             $this->fail('No redirect');
         } catch (ShypdrTestRedirect $e) {
             $_POST = [];

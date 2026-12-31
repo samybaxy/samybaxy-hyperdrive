@@ -264,7 +264,7 @@ class SHYPDR_Menu_Links {
             return;
         }
         if (shypdr_is_request_filtered()) {
-            self::schedule_refresh();
+            shypdr_schedule('shypdr_refresh_sitewide', 10);
             return;
         }
 
@@ -281,19 +281,13 @@ class SHYPDR_Menu_Links {
             $link = self::resolve($item_id, $plugin);
             if ($link === null || count($updated) >= self::MAX_LINKS) {
                 // The plugin has to load on every page instead
-                self::schedule_refresh();
+                shypdr_schedule('shypdr_refresh_sitewide', 10);
                 continue;
             }
             $updated[$item_id] = $link;
         }
         if ($updated != $links) {
             self::save($updated);
-        }
-    }
-
-    private static function schedule_refresh() {
-        if (!wp_next_scheduled('shypdr_refresh_sitewide')) {
-            wp_schedule_single_event(time() + 10, 'shypdr_refresh_sitewide');
         }
     }
 }

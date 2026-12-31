@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Samybaxy's Hyperdrive - MU Loader
  * Plugin URI: https://github.com/samybaxy/samybaxy-hyperdrive
- * Description: High-performance plugin filter using blacklist architecture. Loads everything by default, only restricts known-heavy plugins when not needed. Requires the main Samybaxy's Hyperdrive plugin.
+ * Description: Leaves out large, known plugins on the pages that do not need them. Everything else loads. Requires the main Samybaxy's Hyperdrive plugin.
  * Version: 6.1.11
  * Author: samybaxy
  * Author URI: https://github.com/samybaxy
@@ -10,20 +10,16 @@
  *
  * This file MUST be placed in wp-content/mu-plugins/ to work.
  *
- * ARCHITECTURE (v6.2.0 - Blacklist Model + Single-Payload Read):
- * - Loads ALL plugins by default (safe)
- * - Only restricts plugins in the "restrictable set" (built by scanner)
- * - Restrictable plugins load when their URL/content conditions match
- * - Lightweight plugins, page builders, utilities always load
- * - No hardcoded plugin lists — everything is DB-driven
- * - Yields control to page-cache plugins during warmups so cached HTML
- *   reflects a full plugin set
+ * - Loads every plugin by default, and whenever it is unsure.
+ * - Only plugins in the "restrictable set" can be left out. They load when the
+ *   address, the content of the page or another sign in the request needs them.
+ * - Reads one autoloaded option, shypdr_mu_payload, which the main plugin builds.
+ *   The defaults below are for requests that must work even with an old payload.
+ * - Steps aside while a page-cache plugin fills its cache, so that cached HTML
+ *   comes from a request with all plugins.
  *
- * PERFORMANCE:
- * - 1 get_option() read for the combined shypdr_mu_payload (autoloaded —
- *   piggybacks on the alloptions cache; zero extra DB queries)
- * - O(1) hash lookups for URL matching
- * - O(m) plugin filtering where m = active plugins
+ * It must not load other files: it runs before any plugin, and the main plugin can
+ * be updated, or be gone, at any moment.
  *
  * @package SamybaxyHyperdrive
  */
@@ -264,17 +260,10 @@ if (function_exists('is_multisite') && is_multisite()) {
 }
 
 /**
- * Blacklist-Based Plugin Filter
+ * Decides which plugins are left out of this request.
  *
- * Instead of whitelisting what to load, this blacklists what to RESTRICT.
- * Everything loads by default. Only known-heavy ecosystems get conditionally
- * restricted when their page conditions aren't met.
- *
- * Data sources (all DB-driven, built by main plugin's scanner):
- * - shypdr_restrictable_plugins: slugs that CAN be restricted
- * - shypdr_restriction_rules: ecosystem => conditions for loading
- * - shypdr_url_requirements: per-page plugin requirements (content-analyzed)
- * - shypdr_dependency_map: plugin dependency graph
+ * Its data comes from the payload: which plugins can be left out, what needs them,
+ * what each page needs, and which plugins load together.
  */
 class SHYPDR_Early_Filter {
 
@@ -413,7 +402,7 @@ class SHYPDR_Early_Filter {
     }
 
     /**
-     * Filter active plugins using blacklist architecture
+     * Filter the site's list of active plugins
      *
      * Logic: load everything EXCEPT restrictable plugins whose
      * page conditions are NOT met.

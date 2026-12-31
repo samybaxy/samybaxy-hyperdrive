@@ -23,7 +23,7 @@ final class RuntimeLogTest extends UnitTestCase {
             'restricted_plugins' => ['b'], 'needed_plugins' => [], 'original_plugins' => ['a/a.php', 'b/b.php'], 'reduction_percent' => 20,
         ];
         shypdr_install_mu_loader();
-        (new SHYPDR_Runtime())->log_mu_filter_results();
+        SHYPDR_Runtime_Log::log_mu_filter_results();
     }
 
     public function test_s01_entry_holds_the_path_but_nothing_from_the_query_string() {
@@ -34,7 +34,7 @@ final class RuntimeLogTest extends UnitTestCase {
         $this->assertStringNotContainsString('wc_order_x', $raw);
         $this->assertStringNotContainsString('example.test', $raw);
         $this->assertStringNotContainsString('?', $raw);
-        $this->assertSame('/checkout/order-received/5/', SHYPDR_Main::get_runtime_logs()[0]['url']);
+        $this->assertSame('/checkout/order-received/5/', SHYPDR_Runtime_Log::get_runtime_logs()[0]['url']);
     }
 
     public function test_s01_file_name_is_random_and_stable() {
@@ -45,7 +45,7 @@ final class RuntimeLogTest extends UnitTestCase {
         $this->assertCount(1, $this->logs());
         $this->assertMatchesRegularExpression('/^runtime-[A-Za-z0-9]{20}\.log$/', $this->logs()[0]);
         $this->assertFalse($GLOBALS['OPT_AUTOLOAD']['shypdr_runtime_log_suffix']);
-        $this->assertCount(2, SHYPDR_Main::get_runtime_logs());
+        $this->assertCount(2, SHYPDR_Runtime_Log::get_runtime_logs());
     }
 
     public function test_s01_folder_is_guarded_for_other_servers_even_if_it_already_exists() {
@@ -68,7 +68,7 @@ final class RuntimeLogTest extends UnitTestCase {
         $GLOBALS['OPT']['shypdr_runtime_logging_since'] = time() - 7 * 86400 - 1;
         $this->logRequest('/b/');
         $this->assertSame(0, get_option('shypdr_runtime_logging'));
-        $this->assertCount(1, SHYPDR_Main::get_runtime_logs(), 'The expired request must not be logged');
+        $this->assertCount(1, SHYPDR_Runtime_Log::get_runtime_logs(), 'The expired request must not be logged');
 
         update_option('shypdr_runtime_logging', 1);
         $this->logRequest('/c/');
@@ -120,7 +120,7 @@ final class RuntimeLogTest extends UnitTestCase {
         file_put_contents($this->dir() . '/runtime.log', 'x');
         $_POST['shypdr_clear_logs_nonce'] = 'nonce';
         try {
-            (new SHYPDR_Main())->clear_performance_logs();
+            SHYPDR_Admin_Actions::clear_performance_logs();
         } catch (ShypdrTestRedirect $e) {
             $this->assertSame([], $this->logs());
         }
@@ -141,16 +141,16 @@ final class RuntimeLogTest extends UnitTestCase {
         rename($file, $file . '.1');
         $this->logRequest('/second/');
         $this->logRequest('/third/');
-        $this->assertSame(['/third/', '/second/', '/first/'], array_column(SHYPDR_Main::get_runtime_logs(), 'url'));
-        $this->assertSame(['/third/', '/second/'], array_column(SHYPDR_Main::get_runtime_logs(2), 'url'));
-        $this->assertSame(3, SHYPDR_Main::get_runtime_aggregates()['overall']['samples']);
+        $this->assertSame(['/third/', '/second/', '/first/'], array_column(SHYPDR_Runtime_Log::get_runtime_logs(), 'url'));
+        $this->assertSame(['/third/', '/second/'], array_column(SHYPDR_Runtime_Log::get_runtime_logs(2), 'url'));
+        $this->assertSame(3, SHYPDR_Runtime_Log::get_runtime_aggregates()['overall']['samples']);
         $_GET['tab'] = 'performance';
         ob_start();
         (new SHYPDR_Main())->render_settings_page();
         $_GET = [];
         $this->assertStringContainsString('Computed from 3 logged samples', ob_get_clean());
         unlink($file);
-        $this->assertSame(['/first/'], array_column(SHYPDR_Main::get_runtime_logs(), 'url'));
+        $this->assertSame(['/first/'], array_column(SHYPDR_Runtime_Log::get_runtime_logs(), 'url'));
     }
 
     public function test_b26_table_is_newest_first_and_survives_incomplete_entries() {
@@ -182,6 +182,5 @@ final class RuntimeLogTest extends UnitTestCase {
         $GLOBALS['OPT']['shypdr_needs_setup'] = 1;
         shypdr_first_time_setup();
         $this->assertArrayNotHasKey('shypdr_activation_notice', $GLOBALS['TRANSIENT']);
-        $this->assertFalse(method_exists('SHYPDR_Detection_Cache', 'get_cache_stats'));
     }
 }

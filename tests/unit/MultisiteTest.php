@@ -205,6 +205,6 @@ final class MultisiteTest extends UnitTestCase {
         shypdr_install_mu_loader();
         ob_start();
         (new SHYPDR_Main())->render_settings_page();
-        $this->assertStringContainsString('Real Filtering Enabled', ob_get_clean());
+        $this->assertStringContainsString('MU-Loader Active', ob_get_clean());
     }
 }

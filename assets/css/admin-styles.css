@@ -4,113 +4,184 @@
  * @package SamybaxyHyperdrive
  */
 
-/* Plugin List Grid */
-.shypdr-plugin-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-    gap: 15px;
-    margin: 15px 0;
+/* Boxes */
+.shypdr-page .shypdr-box,
+.shypdr-page .shypdr-card {
+    padding: 20px;
+    background: #fff;
+    box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
 }
 
-/* Plugin Card */
-.shypdr-plugin-card {
-    background: #fff;
+.shypdr-page .shypdr-box {
+    margin: 20px 0;
+    border: 1px solid #ccd0d4;
+}
+
+.shypdr-page .shypdr-card {
+    margin: 0;
+    border-left: 4px solid #667eea;
+}
+
+.shypdr-page .shypdr-card.is-single {
+    margin: 20px 0;
+}
+
+.shypdr-page .shypdr-card.is-green {
+    border-left-color: #28a745;
+}
+
+.shypdr-page .shypdr-card.is-red {
+    border-left-color: #d63638;
+}
+
+.shypdr-page .shypdr-card.is-teal {
+    border-left-color: #17a2b8;
+}
+
+.shypdr-page .shypdr-card h2,
+.shypdr-page .shypdr-box h2 {
+    margin-top: 0;
+}
+
+.shypdr-page .shypdr-note {
+    margin-top: 20px;
+    padding: 15px 20px;
+    background: #f9f9f9;
     border: 1px solid #ddd;
     border-radius: 4px;
-    padding: 12px;
-    transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
-.shypdr-plugin-card:hover {
-    border-color: #2271b1;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+.shypdr-page .shypdr-back {
+    margin-bottom: 15px;
 }
 
-.shypdr-plugin-card.critical {
-    border-left: 3px solid #d63638;
+/* Status banner */
+.shypdr-page .shypdr-card.is-good {
+    background: #d4edda;
+    border-left-color: #28a745;
 }
 
-.shypdr-plugin-card.conditional {
-    border-left: 3px solid #dba617;
+.shypdr-page .shypdr-card.is-good p {
+    color: #155724;
 }
 
-.shypdr-plugin-card.optional {
-    border-left: 3px solid #72aee6;
+.shypdr-page .shypdr-card.is-bad {
+    background: #f8d7da;
+    border-left-color: #dc3545;
 }
 
-/* Plugin Name */
-.shypdr-plugin-name {
-    font-weight: 600;
-    font-size: 14px;
-    color: #1d2327;
-    margin-bottom: 5px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
+.shypdr-page .shypdr-card.is-bad p {
+    color: #721c24;
 }
 
-/* Plugin Score Badge */
-.shypdr-plugin-score {
-    font-size: 11px;
-    font-weight: normal;
-    padding: 2px 8px;
-    border-radius: 10px;
-    background: #f0f0f1;
-    color: #50575e;
+.shypdr-page .shypdr-card.is-warning {
+    background: #fff3cd;
+    border-left-color: #f0ad4e;
 }
 
-.shypdr-plugin-score.critical {
-    background: #fcf0f1;
+/* Text */
+.shypdr-page .shypdr-alert {
     color: #d63638;
 }
 
-.shypdr-plugin-score.conditional {
-    background: #fcf9e8;
-    color: #996800;
-}
-
-.shypdr-plugin-score.optional {
-    background: #f0f6fc;
-    color: #2271b1;
-}
-
-/* Plugin Description */
-.shypdr-plugin-desc {
-    color: #646970;
+.shypdr-page .shypdr-muted {
+    color: #666;
     font-size: 13px;
+}
+
+.shypdr-page .shypdr-list {
+    margin: 5px 0 0 20px;
+    list-style: disc;
+}
+
+/* Rows and grids */
+.shypdr-page .shypdr-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 20px;
+    margin: 20px 0;
+}
+
+.shypdr-page .shypdr-grid.has-four {
+    grid-template-columns: repeat(4, 1fr);
+}
+
+.shypdr-page .shypdr-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 15px;
+    align-items: center;
+    margin: 15px 0;
+}
+
+/* Numbers */
+.shypdr-page .shypdr-stat {
+    padding: 15px;
+    color: #004085;
+    background: #e7f3ff;
+    border: 1px solid #b3d9ff;
+    border-radius: 4px;
+}
+
+.shypdr-page .shypdr-stat.is-green {
+    color: #155724;
+    background: #d4edda;
+    border-color: #c3e6cb;
+}
+
+.shypdr-page .shypdr-stat.is-yellow {
+    color: #856404;
+    background: #fff3cd;
+    border-color: #ffeeba;
+}
+
+.shypdr-page .shypdr-stat.is-red {
+    color: #721c24;
+    background: #f8d7da;
+    border-color: #f5c6cb;
+}
+
+.shypdr-page .shypdr-stat h3 {
+    margin: 0 0 5px;
+    color: inherit;
+}
+
+.shypdr-page .shypdr-number {
+    font-size: 25px;
+    font-weight: bold;
     line-height: 1.4;
-    margin: 5px 0;
 }
 
-/* Plugin Analysis Reasons */
-.shypdr-plugin-reasons {
-    font-size: 11px;
-    color: #8c8f94;
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px dashed #e0e0e0;
+.shypdr-page .shypdr-number span {
+    font-size: 14px;
+    font-weight: normal;
 }
 
-/* Conditional/Filtered Count Badges */
-.shypdr-conditional-count,
-.shypdr-filtered-count {
-    display: inline-block;
-    padding: 2px 8px;
-    border-radius: 10px;
-    font-size: 12px;
-    font-weight: 500;
+.shypdr-page .shypdr-stat small {
+    color: #3c434a;
 }
 
-.shypdr-conditional-count {
-    background: #fcf9e8;
-    color: #996800;
+/* Log entries */
+.shypdr-page .shypdr-percent {
+    padding: 2px 6px;
+    background: #d4edda;
+    border-radius: 3px;
 }
 
-.shypdr-filtered-count {
-    background: #edf8ee;
-    color: #1e7320;
+.shypdr-page details summary {
+    cursor: pointer;
+}
+
+.shypdr-page details div {
+    margin-top: 10px;
+    padding: 10px;
+    background: #f5f5f5;
+    border-radius: 3px;
+}
+
+.shypdr-page details ul {
+    margin: 5px 0 10px;
+    padding-left: 20px;
 }
 
 /* Dependency Table */
@@ -171,92 +242,15 @@
     font-style: italic;
 }
 
-/* Scrollable Plugin List (used in debug widget & settings) */
-.shypdr-plugin-list-scrollable {
-    max-height: 200px;
-    overflow-y: auto;
-    overflow-x: hidden;
-    padding: 8px;
-    background: #fafafa;
-    border-radius: 3px;
-    border: 1px solid #eee;
-}
-
-.shypdr-plugin-list-scrollable ul {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-}
-
-.shypdr-plugin-list-scrollable li {
-    color: #555;
-    margin: 4px 0;
-    font-size: 12px;
-    word-break: break-word;
-    line-height: 1.4;
-    padding: 2px 4px;
-}
-
-.shypdr-plugin-bullet {
-    color: #667eea;
-    font-weight: bold;
-    margin-right: 4px;
-}
-
-/* Collapsible Sections */
-.shypdr-collapsible {
-    cursor: pointer;
-    user-select: none;
-}
-
-.shypdr-collapsible-content {
-    transition: max-height 0.3s ease, opacity 0.3s ease;
-}
-
-.shypdr-debug-section:not(.expanded) .shypdr-collapsible-content {
-    display: none;
-}
-
-/* Section Titles */
-.shypdr-section-title {
-    display: block;
-    color: #1d2327;
-    margin-bottom: 8px;
-    font-size: 13px;
+.shypdr-plugin-name {
     font-weight: 600;
+    font-size: 14px;
+    color: #1d2327;
 }
 
-.shypdr-section-title.shypdr-collapsible:hover {
-    color: #2271b1;
-}
-
-/* Settings Page Layout */
-.wrap .shypdr-settings-section {
-    background: #fff;
-    border: 1px solid #c3c4c7;
-    border-radius: 4px;
-    padding: 20px;
-    margin: 15px 0;
-}
-
-.wrap .shypdr-settings-section h2 {
-    margin-top: 0;
-    padding-bottom: 10px;
-    border-bottom: 1px solid #e0e0e0;
-}
-
-/* Status Indicators */
-.shypdr-status-enabled {
-    color: #00a32a;
-}
-
-.shypdr-status-disabled {
-    color: #d63638;
-}
-
-/* Responsive Adjustments */
 @media screen and (max-width: 782px) {
-    .shypdr-plugin-list {
+    .shypdr-page .shypdr-grid,
+    .shypdr-page .shypdr-grid.has-four {
         grid-template-columns: 1fr;
     }
 
@@ -264,10 +258,5 @@
     .shypdr-dep-table td {
         padding: 8px 10px;
         font-size: 12px;
-    }
-
-    .shypdr-plugin-name {
-        flex-direction: column;
-        align-items: flex-start;
     }
 }

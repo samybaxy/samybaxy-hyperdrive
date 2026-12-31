@@ -1,11 +1,6 @@
 <?php
 /**
- * Intelligent Plugin Scanner for Samybaxy's Hyperdrive
- *
- * Analyzes installed plugins using heuristics to determine:
- * - Critical plugins (page builders, theme cores)
- * - Conditional plugins (WooCommerce, forms, courses)
- * - Optional plugins (analytics, SEO, utilities)
+ * Decides which plugins can be left out of a page, and what in a request needs them
  *
  * @package SamybaxyHyperdrive
  */
@@ -17,27 +12,14 @@ if (!defined('ABSPATH')) {
 class SHYPDR_Plugin_Scanner {
 
     /**
-     * Known patterns for critical plugin categories
+     * The next four lists are what get_legacy_score() goes by. They have to stay as
+     * they were in 6.1.11.
      */
-    private static $critical_patterns = [
-        'page_builders' => [
-            'elementor', 'elementor-pro', 'beaver-builder', 'divi-builder', 'wpbakery',
-            'oxygen', 'bricks', 'breakdance'
-        ],
-        'theme_cores' => [
-            'jet-engine', 'jet-theme-core', 'jetthemecore', 'astra-addon', 'kadence-blocks',
-            'generatepress-premium', 'thim-elementor-kit'
-        ],
-        'framework_cores' => [
-            'redux-framework', 'cmb2', 'acf-pro', 'advanced-custom-fields',
-            'code-snippets'
-        ],
-        'essential_utilities' => [
-            'header-footer-code-manager', 'nitropack'
-        ],
-        'media_players' => [
-            'presto-player', 'presto-player-pro'
-        ]
+    private static $critical_plugins = [
+        'elementor', 'elementor-pro', 'beaver-builder', 'divi-builder', 'wpbakery', 'oxygen', 'bricks', 'breakdance',
+        'jet-engine', 'jet-theme-core', 'jetthemecore', 'astra-addon', 'kadence-blocks', 'generatepress-premium',
+        'thim-elementor-kit', 'redux-framework', 'cmb2', 'acf-pro', 'advanced-custom-fields', 'code-snippets',
+        'header-footer-code-manager', 'nitropack', 'presto-player', 'presto-player-pro',
     ];
 
     /**
@@ -67,226 +49,54 @@ class SHYPDR_Plugin_Scanner {
     ];
 
     /**
-     * Analyze a single plugin using heuristics
+     * How essential the scan of versions up to 6.1.11 rated a plugin. Only used to tell
+     * which saved entries may come from such a scan.
      *
      * @param string $plugin_path Plugin file path (e.g., "elementor/elementor.php")
-     * @return array Plugin analysis data
+     * @return int 0-100; 80 and more was ticked by itself
      */
-    private static function analyze_plugin($plugin_path) {
+    private static function get_legacy_score($plugin_path) {
         $plugin_file = WP_PLUGIN_DIR . '/' . $plugin_path;
-        $slug = SHYPDR_Active_Plugins::get_slug($plugin_path);
-
-        // Check if plugin file exists before analyzing
         if (!file_exists($plugin_file)) {
-            return [
-                'slug' => $slug,
-                'path' => $plugin_path,
-                'name' => $slug,
-                'description' => '',
-                'version' => '',
-                'author' => '',
-                'score' => 0,
-                'category' => 'optional',
-                'reasons' => ['Plugin file not found'],
-                'hook_count' => 0
-            ];
+            return 0;
+        }
+        if (in_array(SHYPDR_Active_Plugins::get_slug($plugin_path), self::$critical_plugins, true)) {
+            return 100;
         }
 
-        // Get plugin headers
+        $count_in = function (array $words, $text) {
+            return count(array_filter($words, function ($word) use ($text) {
+                return strpos($text, $word) !== false;
+            }));
+        };
+
+        // Name and description
         $plugin_data = get_plugin_data($plugin_file, false, false);
+        $text = strtolower(($plugin_data['Name'] ?? '') . ' ' . ($plugin_data['Description'] ?? ''));
+        $score = min(30, 10 * $count_in(self::$critical_keywords, $text));
+        $score -= min(20, 5 * $count_in(self::$conditional_keywords, $text));
 
-        $score = 0;
-        $reasons = [];
-        $is_known_critical = false;
+        // What the main file does
+        $content = file_get_contents($plugin_file);
+        if (strlen($content) > 500000) {
+            $content = substr($content, 0, 100000);
+        }
+        $score += min(20, 5 * count(array_filter(self::$critical_hooks, function ($hook) use ($content) {
+            return preg_match('/add_(action|filter)\s*\(\s*[\'"]' . preg_quote($hook, '/') . '[\'"]/', $content);
+        })));
+        $score += $count_in(['wp_enqueue_style', 'wp_enqueue_script'], $content) ? 15 : 0;
+        $score += $count_in(['register_post_type', 'register_taxonomy'], $content) ? 10 : 0;
 
-        // Score 1: Check against known critical patterns (100 points - automatically critical)
-        foreach (self::$critical_patterns as $category => $patterns) {
-            if (in_array($slug, $patterns)) {
-                $score = 100; // Known critical plugins get max score
-                $reasons[] = "Known {$category} plugin (auto-critical)";
-                $is_known_critical = true;
+        // Size
+        $file_count = count(glob(dirname($plugin_file) . '/*.php') ?: []);
+        foreach ([50 => 10, 20 => 7, 10 => 4, 5 => 2] as $more_than => $points) {
+            if ($file_count > $more_than) {
+                $score += $points;
                 break;
             }
         }
 
-        // Only run heuristic analysis if not already known as critical
-        if (!$is_known_critical) {
-            // Score 2: Analyze plugin name and description (30 points max)
-            $name = $plugin_data['Name'] ?? '';
-            $description = $plugin_data['Description'] ?? '';
-            $text = strtolower($name . ' ' . $description);
-
-            $critical_matches = 0;
-            foreach (self::$critical_keywords as $keyword) {
-                if (strpos($text, $keyword) !== false) {
-                    $critical_matches++;
-                }
-            }
-            if ($critical_matches > 0) {
-                $keyword_score = min(30, $critical_matches * 10);
-                $score += $keyword_score;
-                $reasons[] = "Contains {$critical_matches} critical keywords";
-            }
-
-            // Check for conditional keywords (reduces score if present)
-            $conditional_matches = 0;
-            foreach (self::$conditional_keywords as $keyword) {
-                if (strpos($text, $keyword) !== false) {
-                    $conditional_matches++;
-                }
-            }
-            if ($conditional_matches > 0) {
-                $score -= min(20, $conditional_matches * 5);
-                $reasons[] = "Contains {$conditional_matches} conditional keywords";
-            }
-
-            // Score 3: Check for hooks registration (20 points max)
-            $hook_analysis = self::analyze_plugin_hooks($plugin_file);
-            if ($hook_analysis['critical_hooks'] > 0) {
-                $hook_score = min(20, $hook_analysis['critical_hooks'] * 5);
-                $score += $hook_score;
-                $reasons[] = "Registers {$hook_analysis['critical_hooks']} critical hooks";
-            }
-
-            // Score 4: Check if it enqueues global assets (15 points)
-            if ($hook_analysis['enqueues_assets']) {
-                $score += 15;
-                $reasons[] = "Enqueues global CSS/JS";
-            }
-
-            // Score 5: Check plugin size (larger = likely more critical) (10 points max)
-            $size_score = self::estimate_plugin_importance_by_size($plugin_file);
-            $score += $size_score;
-            if ($size_score > 0) {
-                $reasons[] = "Size indicates importance (+{$size_score} points)";
-            }
-
-            // Score 6: Check for custom post types/taxonomies (10 points)
-            if ($hook_analysis['registers_cpt']) {
-                $score += 10;
-                $reasons[] = "Registers custom post types";
-            }
-        } else {
-            // For known critical plugins, still analyze hooks for display purposes
-            $hook_analysis = self::analyze_plugin_hooks($plugin_file);
-        }
-
-        // Ensure score is within 0-100
-        $score = max(0, min(100, $score));
-
-        return [
-            'slug' => $slug,
-            'path' => $plugin_path,
-            'name' => $plugin_data['Name'] ?? $slug,
-            'description' => substr($plugin_data['Description'] ?? '', 0, 150),
-            'version' => $plugin_data['Version'] ?? '',
-            'author' => $plugin_data['Author'] ?? '',
-            'score' => $score,
-            'category' => self::categorize_by_score($score),
-            'reasons' => $reasons,
-            'hook_count' => $hook_analysis['total_hooks']
-        ];
-    }
-
-    /**
-     * Analyze plugin file for hook registrations
-     *
-     * @param string $plugin_file Path to main plugin file
-     * @return array Hook analysis data
-     */
-    private static function analyze_plugin_hooks($plugin_file) {
-        if (!file_exists($plugin_file)) {
-            return [
-                'critical_hooks' => 0,
-                'total_hooks' => 0,
-                'enqueues_assets' => false,
-                'registers_cpt' => false
-            ];
-        }
-
-        $content = file_get_contents($plugin_file);
-        if (strlen($content) > 500000) {
-            // File too large, do basic check only
-            $content = substr($content, 0, 100000);
-        }
-
-        $critical_hooks = 0;
-        $enqueues_assets = false;
-        $registers_cpt = false;
-
-        // Check for critical hooks
-        foreach (self::$critical_hooks as $hook) {
-            if (preg_match('/add_(action|filter)\s*\(\s*[\'"]' . preg_quote($hook, '/') . '[\'"]/', $content)) {
-                $critical_hooks++;
-            }
-        }
-
-        // Check for asset enqueuing
-        if (strpos($content, 'wp_enqueue_style') !== false ||
-            strpos($content, 'wp_enqueue_script') !== false) {
-            $enqueues_assets = true;
-        }
-
-        // Check for custom post type registration
-        if (strpos($content, 'register_post_type') !== false ||
-            strpos($content, 'register_taxonomy') !== false) {
-            $registers_cpt = true;
-        }
-
-        // Count total add_action/add_filter calls
-        preg_match_all('/add_(action|filter)\s*\(/', $content, $matches);
-        $total_hooks = count($matches[0]);
-
-        return [
-            'critical_hooks' => $critical_hooks,
-            'total_hooks' => $total_hooks,
-            'enqueues_assets' => $enqueues_assets,
-            'registers_cpt' => $registers_cpt
-        ];
-    }
-
-    /**
-     * Estimate plugin importance based on directory size
-     * Larger plugins are often more critical (frameworks, page builders)
-     *
-     * @param string $plugin_file Plugin main file path
-     * @return int Score (0-10)
-     */
-    private static function estimate_plugin_importance_by_size($plugin_file) {
-        $plugin_dir = dirname($plugin_file);
-
-        // Quick check: count files in directory
-        $files = glob($plugin_dir . '/*.php');
-        // glob() can return false on error
-        $file_count = is_array($files) ? count($files) : 0;
-
-        if ($file_count > 50) {
-            return 10; // Very large plugin, likely critical
-        } elseif ($file_count > 20) {
-            return 7;
-        } elseif ($file_count > 10) {
-            return 4;
-        } elseif ($file_count > 5) {
-            return 2;
-        }
-
-        return 0;
-    }
-
-    /**
-     * Categorize plugin by score
-     *
-     * @param int $score Plugin score (0-100)
-     * @return string Category name
-     */
-    private static function categorize_by_score($score) {
-        if ($score >= 80) {
-            return 'critical';
-        } elseif ($score >= 40) {
-            return 'conditional';
-        } else {
-            return 'optional';
-        }
+        return max(0, min(100, $score));
     }
 
     /**
@@ -325,7 +135,7 @@ class SHYPDR_Plugin_Scanner {
         $unconfirmed = [];
         foreach (SHYPDR_Active_Plugins::get_paths() as $plugin_path) {
             $slug = SHYPDR_Active_Plugins::get_slug($plugin_path);
-            if (in_array($slug, $saved, true) && self::analyze_plugin($plugin_path)['score'] >= 80) {
+            if (in_array($slug, $saved, true) && self::get_legacy_score($plugin_path) >= 80) {
                 $unconfirmed[] = $slug;
             }
         }
@@ -341,7 +151,7 @@ class SHYPDR_Plugin_Scanner {
     }
 
     /**
-     * Store the choice made on the Essential Plugins tab.
+     * Store the choice made on the Essential Plugins page.
      *
      * @param array $chosen Slugs switched to "never restrict"
      * @param array $offered Slugs the tab offered a switch for. Saved entries for
@@ -354,130 +164,6 @@ class SHYPDR_Plugin_Scanner {
         delete_option('shypdr_plugin_analysis'); // only told which entries were not a choice
         self::rebuild_restrictable_data();
     }
-
-    /**
-     * Known heavy ecosystems — parent slug => URL keywords that trigger loading.
-     * Children are resolved via the dependency map automatically.
-     *
-     * A keyword is a whole part of the address: 'product' finds /product/x/ and not
-     * /product-category/ or /productivity/. The addresses that a site really has are
-     * added by build_restriction_rules(), and pages with content are in the index.
-     *
-     * 'query_keys' and 'cookies' trigger loading on any path. The MU-loader has
-     * its own copy of the ones listed here ($default_signals), so that they work
-     * with a payload written before they existed. Keep the two in step.
-     */
-    private static $heavy_ecosystems = [
-        'woocommerce' => [
-            'keywords' => [
-                'shop', 'product', 'products', 'cart', 'checkout', 'my-account', 'order-received', 'order-pay',
-                'product-category', 'product-categories', 'product-tag', 'product-tags', 'product-brand', 'product-brands',
-                'product-search', 'product-list', 'product-page', 'products-page', 'shop-page', 'cart-page', 'checkout-page',
-                'shopping-cart', 'my-cart',
-            ],
-            'query_keys' => ['add-to-cart', 'download_file', 'remove_item', 'undo_item', 'order_again', 'pay_for_order', 'product_cat', 'product_tag'],
-            'cookies' => ['woocommerce_items_in_cart'],
-            'post_types' => ['product', 'shop_order', 'shop_coupon', 'product_variation'],
-            'logged_in_only' => false,
-        ],
-        'learnpress' => [
-            'keywords' => [
-                'courses', 'course', 'lessons', 'lesson', 'quiz', 'quizzes', 'instructor', 'become-instructor',
-                'course-category', 'course-categories', 'course-tag', 'course-tags', 'course-list', 'course-archive',
-                'all-courses', 'my-courses', 'instructors', 'instructor-profile', 'instructor-registration',
-                'become-an-instructor', 'lp-profile', 'lp-checkout', 'become-a-teacher',
-            ],
-            'query_keys' => ['lp-ajax'],
-            'post_types' => ['lp_course', 'lp_lesson', 'lp_quiz', 'lp_question', 'lp_order'],
-            'logged_in_only' => false,
-        ],
-        'affiliatewp' => [
-            'keywords' => [
-                'affiliate', 'affiliates', 'referral', 'partner', 'partner-dashboard', 'affiliate-area', 'affiliate-login',
-                'affiliate-register', 'affiliate-registration', 'affiliate-signup', 'affiliate-dashboard',
-                'affiliate-portal', 'affiliate-program', 'affiliate-programme', 'affiliate-application', 'affiliate-terms',
-                'become-an-affiliate', 'referrals', 'referral-program', 'partners', 'partner-area', 'partner-login',
-                'partner-register', 'partner-registration', 'partner-portal', 'partner-program', 'become-a-partner',
-            ],
-            'query_keys' => ['ref'],
-            'post_types' => ['affiliate'],
-            'logged_in_only' => false,
-        ],
-        'affiliate-wp' => [
-            'keywords' => [
-                'affiliate', 'affiliates', 'referral', 'partner', 'partner-dashboard', 'affiliate-area', 'affiliate-login',
-                'affiliate-register', 'affiliate-registration', 'affiliate-signup', 'affiliate-dashboard',
-                'affiliate-portal', 'affiliate-program', 'affiliate-programme', 'affiliate-application', 'affiliate-terms',
-                'become-an-affiliate', 'referrals', 'referral-program', 'partners', 'partner-area', 'partner-login',
-                'partner-register', 'partner-registration', 'partner-portal', 'partner-program', 'become-a-partner',
-            ],
-            'query_keys' => ['ref'],
-            'post_types' => ['affiliate'],
-            'logged_in_only' => false,
-        ],
-        'bbpress' => [
-            'keywords' => [
-                'forums', 'forum', 'topics', 'topic', 'community', 'discussion', 'topic-tag', 'topic-tags', 'forum-category',
-                'forum-topics', 'community-forum', 'community-forums', 'support-forum', 'support-forums', 'discussions',
-                'discussion-board',
-            ],
-            'post_types' => ['forum', 'topic', 'reply'],
-            'logged_in_only' => false,
-        ],
-        'the-events-calendar' => [
-            'keywords' => [
-                'events', 'event', 'calendar', 'tribe-events', 'event-category', 'event-categories', 'event-tag',
-                'event-tags', 'event-list', 'events-list', 'event-calendar', 'events-calendar', 'event-details',
-                'all-events', 'upcoming-events', 'past-events', 'our-events',
-            ],
-            'post_types' => ['tribe_events', 'tribe_venue', 'tribe_organizer'],
-            'logged_in_only' => false,
-        ],
-        'restrict-content-pro' => [
-            'keywords' => [
-                'members', 'member', 'register', 'login', 'subscription', 'account', 'members-area', 'members-only',
-                'member-area', 'member-login', 'member-register', 'member-registration', 'member-dashboard', 'membership',
-                'memberships', 'membership-account', 'registration', 'subscriptions', 'subscription-details', 'accounts',
-                'account-details', 'my-account', 'user-login', 'user-account', 'login-register',
-            ],
-            'post_types' => ['rcp_subscription', 'rcp_payment'],
-            'logged_in_only' => false,
-        ],
-        'fluentform' => [
-            'keywords' => [
-                'contact', 'form', 'apply', 'submit', 'booking', 'appointment', 'schedule', 'contact-us', 'contact-me',
-                'contact-page', 'contact-form', 'contacts', 'forms', 'application-form', 'registration-form', 'order-form',
-                'quote-form', 'feedback-form', 'apply-now', 'apply-online', 'apply-here', 'submit-form', 'submit-request',
-                'submit-a-request', 'submit-ticket', 'submit-a-ticket', 'booking-form', 'bookings', 'online-booking',
-                'appointments', 'book-appointment', 'book-an-appointment', 'schedule-appointment', 'schedule-an-appointment',
-                'schedule-a-call', 'schedule-a-demo',
-            ],
-            'post_types' => ['fluentform'],
-            'logged_in_only' => false,
-        ],
-        'jetformbuilder' => [
-            'keywords' => [
-                'contact', 'form', 'apply', 'submit', 'booking', 'appointment', 'schedule', 'contact-us', 'contact-me',
-                'contact-page', 'contact-form', 'contacts', 'forms', 'application-form', 'registration-form', 'order-form',
-                'quote-form', 'feedback-form', 'apply-now', 'apply-online', 'apply-here', 'submit-form', 'submit-request',
-                'submit-a-request', 'submit-ticket', 'submit-a-ticket', 'booking-form', 'bookings', 'online-booking',
-                'appointments', 'book-appointment', 'book-an-appointment', 'schedule-appointment', 'schedule-an-appointment',
-                'schedule-a-call', 'schedule-a-demo',
-            ],
-            'post_types' => ['jet-form-builder'],
-            'logged_in_only' => false,
-        ],
-        'contact-form-7' => [
-            'keywords' => [
-                'contact', 'form', 'apply', 'submit', 'contact-us', 'contact-me', 'contact-page', 'contact-form', 'contacts',
-                'forms', 'application-form', 'registration-form', 'order-form', 'quote-form', 'feedback-form', 'apply-now',
-                'apply-online', 'apply-here', 'submit-form', 'submit-request', 'submit-a-request', 'submit-ticket',
-                'submit-a-ticket', 'booking-form',
-            ],
-            'post_types' => [],
-            'logged_in_only' => false,
-        ],
-    ];
 
     /**
      * Get or build the restrictable plugins set
@@ -554,7 +240,7 @@ class SHYPDR_Plugin_Scanner {
         $dep_map = SHYPDR_Dependency_Detector::get_dependency_map();
 
         // Build a set of all ecosystem parent slugs
-        $ecosystem_parents = array_keys(self::$heavy_ecosystems);
+        $ecosystem_parents = array_keys(SHYPDR_Ecosystems::get_all('keywords'));
 
         // Child slug => parent slug, from the dependency map (which includes the
         // detector's known ecosystems)
@@ -599,10 +285,10 @@ class SHYPDR_Plugin_Scanner {
                 }
             }
 
-            // Heuristic for "woo-" prefixed plugins (common WooCommerce pattern)
-            // and for jet-woo plugins
-            if (strpos($slug, 'woo-') === 0 || strpos($slug, 'wc-') === 0 || strpos($slug, 'jet-woo') === 0) {
-                $candidates[$slug] = ['reason' => 'name', 'parent' => 'woocommerce'];
+            // Other beginnings of names: "woo-", "wc-"
+            $parent = SHYPDR_Ecosystems::find_by_prefix('slug_prefixes', $slug);
+            if ($parent !== '') {
+                $candidates[$slug] = ['reason' => 'name', 'parent' => $parent];
             }
         }
 
@@ -659,12 +345,10 @@ class SHYPDR_Plugin_Scanner {
         $active_slugs = SHYPDR_Active_Plugins::get_slugs();
 
         // Only build rules for ecosystems that have active plugins
-        foreach (self::$heavy_ecosystems as $parent => $rule) {
+        foreach (SHYPDR_Ecosystems::get_all('keywords') as $parent => $keywords) {
             if (in_array($parent, $active_slugs, true)) {
-                // Get shortcodes that map to this ecosystem
-                $shortcodes = self::get_shortcodes_for_plugin($parent);
-
-                $query_keys = $rule['query_keys'] ?? [];
+                $post_types = SHYPDR_Ecosystems::get($parent, 'post_types');
+                $query_keys = SHYPDR_Ecosystems::get($parent, 'query_keys');
                 if ($parent === 'affiliatewp' || $parent === 'affiliate-wp') {
                     $query_keys = array_values(array_unique(array_merge($query_keys, self::get_affiliate_referral_keys())));
                 }
@@ -672,18 +356,18 @@ class SHYPDR_Plugin_Scanner {
                 // The English words stay as a fallback for data built before the
                 // ecosystem has registered its post types.
                 $keywords = array_merge(
-                    $rule['keywords'],
-                    self::get_live_url_words($rule['post_types']),
+                    $keywords,
+                    self::get_live_url_words($post_types),
                     $parent === 'woocommerce' ? self::get_woocommerce_url_words() : []
                 );
 
                 $rules[$parent] = [
                     'keywords' => array_values(array_unique($keywords)),
                     'query_keys' => $query_keys,
-                    'cookies' => $rule['cookies'] ?? [],
-                    'post_types' => $rule['post_types'],
-                    'shortcodes' => $shortcodes,
-                    'logged_in_only' => $rule['logged_in_only'],
+                    'cookies' => SHYPDR_Ecosystems::get($parent, 'cookies'),
+                    'post_types' => $post_types,
+                    'shortcodes' => SHYPDR_Ecosystems::get($parent, 'shortcodes'),
+                    'logged_in_only' => false,
                 ];
             }
         }
@@ -847,38 +531,6 @@ class SHYPDR_Plugin_Scanner {
         $settings = get_option('affwp_settings', []);
         $custom = is_array($settings) ? ($settings['referral_var'] ?? '') : '';
         return is_string($custom) && $custom !== '' ? [$custom] : [];
-    }
-
-    /**
-     * Get shortcodes that map to a given plugin slug.
-     * Uses the content analyzer's shortcode map.
-     *
-     * @param string $plugin_slug Plugin slug
-     * @return array Shortcode names
-     */
-    private static function get_shortcodes_for_plugin($plugin_slug) {
-        $shortcodes = [];
-
-        // Access the content analyzer's shortcode map
-        if (!class_exists('SHYPDR_Content_Analyzer')) {
-            return $shortcodes;
-        }
-
-        // The shortcode map is private, so we use reflection or a known list
-        // For now, use the known mapping from the content analyzer
-        $known_shortcode_map = [
-            'woocommerce' => ['woocommerce_cart', 'woocommerce_checkout', 'woocommerce_my_account', 'woocommerce_order_tracking', 'products', 'product', 'product_page', 'product_category', 'product_categories', 'add_to_cart', 'add_to_cart_url', 'shop_messages', 'recent_products', 'sale_products', 'best_selling_products', 'top_rated_products', 'featured_products', 'related_products'],
-            'learnpress' => ['learn_press_profile', 'learn_press_become_teacher_form', 'learn_press_checkout', 'learn_press_courses', 'learn_press_popular_courses', 'learn_press_featured_courses', 'learn_press_recent_courses'],
-            'affiliatewp' => ['affiliate_area', 'affiliate_login', 'affiliate_registration', 'affiliate_referral_url', 'affiliate_creatives'],
-            'restrict-content-pro' => ['register_form', 'login_form', 'rcp_registration_form', 'rcp_login_form', 'restrict'],
-            'fluentform' => ['fluentform', 'fluentform_modal', 'fluentform_info'],
-            'jetformbuilder' => ['jet_fb_form'],
-            'contact-form-7' => ['contact-form-7', 'contact-form'],
-            'bbpress' => [],
-            'the-events-calendar' => [],
-        ];
-
-        return $known_shortcode_map[$plugin_slug] ?? [];
     }
 
     /**
